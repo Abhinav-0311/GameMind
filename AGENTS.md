@@ -40,3 +40,15 @@ Phase 0–6 acceptance checklist, current blocker list and evidence ledger.
   push authority.
 - Do not weaken evidence, authorization, revision, approval or runtime gates to
   obtain a passing demo. Record the blocker truthfully in `MVP.md`.
+
+## Local code map
+
+- For dependency, caller or impact questions, start with a bounded query on the
+  current checkout's local Graphify graph, via the `graphify-gamemind` MCP server
+  or CLI when available. Read only the relevant source and tests next. Skip the
+  graph for direct file edits or when it does not match the checkout.
+- Refresh after changes that affect the answer. Use `graphify extract . --code-only`
+  with `GRAPHIFY_BACKEND=none`. Exclude `.env` variants, private QA/audit data and
+  generated files. Keep graph outputs local; do not use hosted indexing for this repo.
+- Missing graph edges are not proof of dead code. Check source references, tests,
+  entry points, configuration and dynamic registration before deleting anything.
