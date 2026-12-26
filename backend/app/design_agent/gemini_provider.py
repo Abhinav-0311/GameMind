@@ -317,3 +317,4 @@ class GeminiProvider(NvidiaProvider):
 
 class GeminiDesignAgentProvider(NvidiaDesignAgentProvider):
     name = "gemini"
+    _use_source_quest_refs = True

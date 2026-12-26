@@ -184,6 +184,7 @@ def test_scriptable_mock_returns_sequential_responses_for_same_node():
 @pytest.mark.parametrize("case, expected_calls", [
     ("reclassify", 2), ("anchor", 2), ("still_invalid", 2), ("valid", 1),
     ("other_schema_error", 1), ("deferred", 1), ("invalid_deferral", 1), ("corrected_truncated", 2),
+    ("memory_reclassify", 2), ("memory_anchored", 1),
 ])
 def test_critic_source_omission_correction_is_one_shot_and_strict(db_session, transport_name, case, expected_calls):
     import copy
@@ -195,14 +196,24 @@ def test_critic_source_omission_correction_is_one_shot_and_strict(db_session, tr
     artifact = {section: {"content": {"description": "Draft content"}, "citations": [], "warnings": []}
                 for section in BLUEPRINT_SECTION_KEYS}
     artifact["unity_runtime_preview"]["content"] = {}
+    memory_case = case in {"memory_reclassify", "memory_anchored"}
+    if memory_case:
+        artifact["npc_memory_design"].update(content={"rules": []}, warnings=["Unspecified, not assessed."])
     evidence = [{"chunk_id": "source", "content": "The game is a tactical RPG." + (
-        " The runtime preview must include quest integration." if case == "anchor" else "")}]
-    deferred = case in {"deferred", "invalid_deferral"}
+        " The runtime preview must include quest integration." if case == "anchor" else
+        " NPCs must remember previously completed quests." if case == "memory_anchored" else "")}]
+    deferred = memory_case or case in {"deferred", "invalid_deferral"}
     model = section_critique_response_model(artifact, evidence, defer_runtime=deferred)
     review = {"review_mode": "defect_detection", "summary": "Review of the current draft.",
               "source_coverage": {section: "covered" for section in BLUEPRINT_SECTION_KEYS}, "findings": []}
     review["source_coverage"]["unity_runtime_preview"] = "deferred" if deferred else "not_specified"
-    if case not in {"valid", "deferred"}:
+    if memory_case:
+        review["source_coverage"]["npc_memory_design"] = "missing"
+        if case == "memory_anchored":
+            review["findings"] = [{"severity": "high", "issue": "The explicit memory requirement is absent.",
+                "recommendation": "Include the cited rule.", "reference": {
+                    "artifact_path": "/npc_memory_design/content/rules", "evidence_index": 0}}]
+    elif case not in {"valid", "deferred"}:
         review["source_coverage"]["unity_runtime_preview"] = "missing"
         review["findings"] = [{"severity": "low", "issue": "Runtime preview is empty.",
             "recommendation": "Review its scope.", "reference": {
@@ -214,6 +225,8 @@ def test_critic_source_omission_correction_is_one_shot_and_strict(db_session, tr
         corrected["source_coverage"]["unity_runtime_preview"] = "not_specified"
     elif case == "anchor":
         corrected["findings"][0]["reference"]["evidence_index"] = 0
+    elif case == "memory_reclassify":
+        corrected["source_coverage"]["npc_memory_design"] = "not_specified"
 
     calls = []
     def respond(request):
@@ -245,7 +258,8 @@ def test_critic_source_omission_correction_is_one_shot_and_strict(db_session, tr
     def invoke():
         return adapter._invoke(node_name="critique", expected_model=model, instruction="Review independently.",
             payload={"artifact": artifact, "evidence": evidence,
-                     "review_context": {"request": {"design_contract_version": 2, "defer_runtime": deferred}}})
+                     "review_context": {"request": {"design_contract_version": 2, "defer_runtime": deferred,
+                                                     **({"allow_unspecified_memory": True} if memory_case else {})}}})
 
     def check():
         if case == "corrected_truncated":
@@ -285,9 +299,11 @@ def test_critic_source_omission_correction_is_one_shot_and_strict(db_session, tr
         assert 'source is silent, use not_specified' in original_policy
         assert "empty-draft structure observations may have null evidence_index" in original_policy
         assert 'Empty/absent application output alone is not missing' in original_policy
-        assert "deferred is requested Unity deferral only" in original_policy
         if deferred:
+            assert 'Set source_coverage.unity_runtime_preview to "deferred"' in original_policy
             assert "This is not a missing-content defect" in original_policy
+        else:
+            assert 'Do not use "deferred" for any section' in original_policy
         if expected_calls == 2:
             error_text = "Missing source-backed content requires source-anchored findings."
             if transport_name == "nvidia":

@@ -390,7 +390,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         <Sidebar pathname={pathname} onNavigate={() => setMobileNavOpen(false)} />
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between border-b border-[var(--border)] bg-[var(--background)]/88 px-4 backdrop-blur-xl sm:px-5 lg:px-8">
+          <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between border-b border-[var(--border)] bg-[var(--sidebar)] px-4 sm:px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
@@ -398,12 +398,12 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                 aria-label="Open navigation"
                 aria-haspopup="dialog"
                 aria-expanded={mobileNavOpen}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] lg:hidden"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] lg:hidden"
               >
                 <IconMenu />
               </button>
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold leading-none text-[var(--foreground)]">{pageTitle}</p>
+                <p className="truncate font-display text-base font-semibold leading-none text-[var(--foreground)]">{pageTitle}</p>
                 <p className="mt-1 hidden text-xs text-[var(--text-secondary)] sm:block">Evidence-first game design</p>
               </div>
             </div>
@@ -756,7 +756,7 @@ function Brand() {
         className="h-10 w-10 rounded-[0.7rem]"
       />
         <div>
-          <p className="text-[1.05rem] font-semibold leading-none tracking-normal text-[var(--foreground)] transition">GameMind</p>
+          <p className="font-display text-lg font-semibold leading-none tracking-tight text-[var(--foreground)]">GameMind</p>
           <p className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-normal text-[var(--text-secondary)]">
             Evidence-first game design
           </p>
@@ -783,10 +783,10 @@ function Navigation({ pathname, onNavigate }: { pathname: string; onNavigate: ()
                     href={item.href}
                     onClick={onNavigate}
                     aria-current={active ? "page" : undefined}
-                    className={`group flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
+                    className={`group flex min-h-11 items-center gap-3 rounded-lg border-l-2 px-3 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
                       active
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--card-muted)] hover:text-[var(--foreground)]"
+                        ? "border-[var(--accent)] bg-[var(--card-muted)] text-[var(--foreground)]"
+                        : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--card-muted)] hover:text-[var(--foreground)]"
                     }`}
                   >
                     <span className={active ? "text-[var(--accent)]" : "text-[var(--text-tertiary)] group-hover:text-[var(--text-secondary)]"}>

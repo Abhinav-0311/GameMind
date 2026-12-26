@@ -1,24 +1,28 @@
 GameMind is an AI game-design co-pilot for solo and small indie teams that turns an uploaded GDD into a cited, human-approved design blueprint, built on a durable LangGraph workflow (FastAPI, PostgreSQL, ChromaDB, Next.js; Unity runtime optional and later).
 
+<img src="assets/brand/gamemind-logo.svg" alt="GameMind" width="260" />
+
 ## What is proven
 
+- **Approved design exports across three GDDs (21–26 December, local working trees).** Operator walkthroughs saved corrections, ran fresh Gemini critique, approved the exact reviewed drafts, and downloaded Markdown for Bellwater Signal, CyberRakshak, and Last Seed Ferry. [Release ledger, E140, E142 and E150](MVP.md#8-evidence-ledger).
+- **Dashboard drafts across four games (13 December, local working tree)** — Seven Chromium submissions saved drafts across two Markdown GDDs and two searchable design PDFs. Six reached human review and one stopped during critique. The runs used multiple code revisions. No approval or gameplay claim follows. See [E120 in the release ledger](MVP.md#8-evidence-ledger).
 - **Cited Flash-Lite drafts on the free tier:** two Frostpeak browser runs reached human review in **34.730 s (2026-10-28)** and **65.486 s (2026-10-27)**. These include critique—not generation-node timings or a performance guarantee. [Browser evidence](docs/acceptance/2026-10-27-live-approval-export.md).
 - **Persistent human review:** B3's saved 2026-10-26 review was reopened on the later mock-profile backend on **2026-10-27**, with its draft, critique and revision count intact. This demonstrates persistence across backend launches, not general crash-recovery reliability. [B3 check](docs/acceptance/2026-10-27-browser-walkthrough.md#part-a--b3-read-only).
 - **Fail-closed approval:** unconfirmed proposals blocked approval on **2026-10-26**; blocking critique findings disabled it in the browser on **2026-10-27**. [Proposal guard](docs/acceptance/2026-10-23.md#run-b4c-approval-and-export), [critique guard](docs/acceptance/2026-10-27-live-approval-export.md#step-3--approval-gate-stopped-no-submission).
-- **One fresh browser approval/export success:** Run C on **2026-10-28** confirmed proposals, approved, created an immutable final and approved blueprint, exported the governed brief, and reloaded the completed state. Its original strict-hash verdict was **FAIL**, not a full MVP pass. [Run C](docs/acceptance/2026-10-27-live-approval-export.md#fresh-run-approval-attempts).
+- **Repeatable Frostpeak approval and export:** On **2026-11-25**, R7–R9 each reached review, saved a two-field correction, approved, downloaded the governed brief and reloaded the completed state. All three immutable finals passed the documented-metadata integrity policy, not raw byte equality. [R7–R9 report](docs/acceptance/2026-10-30-repeatability-3.md).
 - **Fail-closed finalization integrity, with a narrow metadata exception:** offline regressions verify the guard and independent verifier on **2026-10-27/29**. Run C meets that policy, **not raw reviewed/final byte equality**. [MVP E64/E68](MVP.md#8-evidence-ledger), [policy below](#final-artifact-integrity).
 - **Request budgeting:** Pacific-day counts, per-run caps and bounded process-local RPM have **2026-10-23** offline coverage; live runs reconcile startup GETs, inference and retries. These are local safety limits, not Google's quota guarantees. [MVP E60](MVP.md#8-evidence-ledger), [live retries](docs/acceptance/2026-10-23.md#run-a5-gemini-36-flash-production-retries).
 
 ## What is not proven or known limitations
 
 - The critic varies and misses semantic defects: copied quest dialogue, unsupported assumptions and even `name resets` placeholders. **Human review is the real quality gate.** [A6](docs/acceptance/2026-10-23.md#run-a6-flash-lite-product-path), [Run C assessment](docs/acceptance/2026-10-27-live-approval-export.md#fresh-run-approval-attempts).
-- Flash-Lite revision is unreliable: one small memory correction worked; larger quest/NPC corrections failed local validation. A recorded rejection with no revised artifact can leave the draft unapprovable; start a new isolated run. [B4b success](docs/acceptance/2026-10-23.md#run-b4b-f04-live-adaptive-revise-schema), [failed correction](docs/acceptance/2026-10-27-live-approval-export.md#correction-attempt-on-the-same-run), [current containment, E67](MVP.md#8-evidence-ledger).
+- Exact-field corrections preserved all other fields in R7–R9, but some revised dialogue still reads like task text. Earlier broad revisions failed local validation; an explicit rejection with no revised artifact can leave that draft unapprovable. [R7–R9](docs/acceptance/2026-10-30-repeatability-3.md), [historical failure](docs/acceptance/2026-10-27-live-approval-export.md#correction-attempt-on-the-same-run), [E67/E71](MVP.md#8-evidence-ledger).
 - Newer Flash models often returned **503 in these recorded free-tier attempts**—not a claim about every account or current availability. [A3–A5](docs/acceptance/2026-10-23.md#run-a3-showcase-180s-timeout).
 - The brief is a **cited design scaffold, not an implementation-ready spec**. Speaker/faction assumptions, reset rules and repeated dialogue need design work. [Run C assessment](docs/acceptance/2026-10-27-live-approval-export.md#fresh-run-approval-attempts).
 - Key-less mock mode is local deterministic extraction: no new content generation and no complete design-run approval flow. [Mock walkthrough](docs/acceptance/2026-10-27-browser-walkthrough.md), [scope/limits](MVP.md).
 - Retrieval uses **hashed lexical vectors, not semantic embeddings**. Unity/runtime integration is **not covered by this dashboard MVP**. [MVP scope and reproduction notes](MVP.md).
 
-**Status: NOT ACCEPTED.** [MVP.md](MVP.md) remains the canonical checklist and evidence ledger. One successful browser journey does not establish reliable revision, semantic quality, production readiness or Unity acceptance.
+**Dashboard release acceptance remains open.** The recorded runs demonstrate design approval and export. An unaided developer walkthrough and final sign-off are still pending. [Dashboard release checklist](MVP.md#6-dashboard-mvp-release-checklist).
 
 ## Recorded results, including failures
 
@@ -39,7 +43,7 @@ The historical [2026-10-27 full browser attempt](docs/acceptance/2026-10-27-live
 
 ## Demo
 
-A recorded walkthrough will be linked here; the app can be tried with the Frostpeak sample in the quickstart.
+The CyberRakshak presenter script follows one mission from GDD evidence through correction, approval, and Markdown download. It includes a saved-run replay and fresh-workspace instructions. [Three-minute CyberRakshak demo](docs/demo/cyberrakshak_dashboard_demo.md).
 
 ## Quickstart — synthetic Frostpeak, hosted DEV profile
 
@@ -70,6 +74,10 @@ Prerequisites: Docker Engine with Compose, Node.js 20.9.0+ and npm. This is loca
    ```
 
    **Offline alternative:** leave `LLM_PROFILE=test` and `GEMINI_API_KEY` blank. No key or Google requests are needed; this is extraction/workflow inspection, **not** a generation → approval demo. A hosted key does not guarantee acceptable output.
+
+   **Optional local planning** — set `DESIGN_AGENT_LOCAL_PLANNER_ENABLED=true` in the backend process environment to skip hosted planning on new Gemini v2 runs for one indexed Markdown, TXT or searchable PDF GDD. Scanned PDFs need OCR first. The trace labels the planner `local_planner`. Generation, critique, consent and quotas still use the normal hosted path; the default is off.
+
+   For a single Gemini v2 GDD with up to 256 chunks, retrieval also looks for distinctive words from the requested mission and character names in the indexed text. This applies with either planner. The trace records added section matches as `objective_routes_added`. The request guides search and never becomes a citation. Compare each proposed completion event with the player objective before approval.
 
 4. Start PostgreSQL, Chroma and the backend. Its normal command applies migrations before serving:
 

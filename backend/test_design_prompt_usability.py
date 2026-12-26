@@ -123,14 +123,30 @@ def test_v2_generation_keeps_the_compact_runtime_source_and_spoken_hook_rules():
     task = capture.requests[0].messages[1]['content'].split('Task: ', 1)[1].split('\nInput:', 1)[0]
     for rule in (
         'Quest runtime and dependencies are server-owned; omit both.',
+        'Keep greeting stage even when quest-scoped (active/incomplete, post-acceptance).',
         'Runtime inputs and new gameplay requirements need cited evidence or frozen resolved_decisions; otherwise omit with a warning.',
         'Add no return/delivery/hand-in requirements through speech, hooks or notes.',
         'Preserve source-stated faction-choice consequences in narrative/systems.',
-        'Each quest with an objective needs at least one short spoken dialogue_hooks line, not copied objective text.',
+        'quest_index is zero-based (0/1), null for independent dialogue; use exact quest titles in prose.',
+        'Quest dialogue_hooks: short direct speech, at least one line per quest with objectives; no narration or copied objectives.',
     ):
         assert task.count(rule) == 1
     assert 'Fill every supported section in the requested scope before expanding NPCs and quests.' not in task
     assert 'Runtime stays null without complete cited bindings.' not in task
+    assert len(task.split()) < 450
+
+
+def test_v2_generation_distinguishes_cumulative_targets_from_explicit_exact_counts():
+    from test_design_contract_v2 import REQUEST, governed_artifact
+
+    capture = BlueprintCapturingProvider(governed_artifact())
+    NvidiaDesignAgentProvider(llm_provider=capture).generate(REQUEST, [])
+    task = capture.requests[0].messages[1]['content'].split('Task: ', 1)[1].split('\nInput:', 1)[0]
+
+    assert 'cumulative targets' in task.lower()
+    assert 'reaches or exceeds' in task
+    assert 'never once per item' in task
+    assert 'Honor explicit exact counts.' in task
 
 
 def test_quest_steps_are_concrete_and_not_silenced_by_npc_mapping_rule(design_prompt):
@@ -262,6 +278,34 @@ def test_critique_checks_usefulness_and_not_merely_citation_presence():
     assert "check all four boolean states and both action orders" in prompt
     assert "runtime null is not reward preservation" in prompt
     assert "requested completion situation" in prompt
+
+
+@pytest.mark.parametrize("defer_runtime", [True, False])
+def test_v2_critique_instructions_match_the_frozen_runtime_scope(defer_runtime):
+    from app.design_agent.contracts import BLUEPRINT_SECTION_KEYS
+    from test_design_contract_v2 import governed_artifact
+
+    draft = governed_artifact()
+    draft["unity_runtime_preview"]["content"] = {}
+    coverage = "deferred" if defer_runtime else "not_specified"
+    capture = BlueprintCapturingProvider({
+        "review_mode": "defect_detection", "summary": "Draft reviewed.", "findings": [],
+        "source_coverage": dict.fromkeys(BLUEPRINT_SECTION_KEYS, "not_specified")
+        | {"unity_runtime_preview": coverage},
+    })
+    result = NvidiaDesignAgentProvider(llm_provider=capture).critique(
+        draft, [], review_request={"design_contract_version": 2, "defer_runtime": defer_runtime},
+    )
+
+    (request,) = capture.requests
+    task = request.messages[1]["content"].split("\nTask: ", 1)[1].split("\n", 1)[0]
+    assert result.content["summary"].startswith("Draft reviewed.")
+    if defer_runtime:
+        assert 'Set source_coverage.unity_runtime_preview to "deferred"' in task
+        assert 'Do not use "deferred" for any other section' in task
+    else:
+        assert 'Do not use "deferred" for any section' in task
+        assert 'Set source_coverage.unity_runtime_preview to "deferred"' not in task
 
 
 @pytest.mark.parametrize("note_retained", [False, True])

@@ -1,9 +1,13 @@
 import json
+import re
+from html import escape
 from typing import Any, Dict, Iterable
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.design_agent.contracts import DialogueTriggerMapping
 from app.models.blueprint import GameBlueprint
 from app.models.document import Document, DocumentChunk
 from app.services.blueprint_readiness import BlueprintReadinessService
@@ -25,6 +29,93 @@ class BlueprintBriefService:
         ("Quest hooks", "quest_hooks"),
         ("Runtime preview", "unity_runtime_preview"),
     )
+
+    @staticmethod
+    def _quest_handoff(content: dict[str, Any], *, gameplay_only: bool = False) -> list[str]:
+        quests = content["quest_hooks"].get("content", {}).get("quests") or []
+        if not quests:
+            return []
+
+        def inline(value: str) -> str:
+            return re.sub(r"([\\`*_\[\]~])", r"\\\1", escape(" ".join(value.split()), quote=False))
+
+        quest = quests[0]
+        contract = quest.get("state_contract") or {}
+        completion = contract.get("completion") or {}
+        events = contract.get("event_actions") or {}
+        by_flag = {item["flag"]: events.get(item["event"]) for item in contract.get("objectives", [])}
+        actions = [by_flag.get(flag) for flag in completion.get("required_flags", [])]
+        specified = completion.get("mode") == "all" and bool(actions) and all(actions)
+
+        lines = ["## Quest handoff", "", f"**{inline(quest.get('title') or 'First quest')}**",
+                 "First quest from the approved design. This is not an engine binding or a playtest.", "",
+                 f"- **Goal:** {inline(quest.get('objective') or 'Not specified.')}",
+                 f"- **Reward:** {inline(quest.get('reward') or 'Not specified.')}"]
+        if specified:
+            lines.append("- **Proposed completion:** All of these actions are required:")
+            lines.extend(f"  - {inline(action)}" for action in actions)
+        else:
+            lines.append("- Completion events are not specified here; see the detailed quest section.")
+
+        if gameplay_only:
+            failure = contract.get("failure") or {}
+            for event in failure.get("events", []):
+                lines.append(f"- **Proposed failure:** {inline(events.get(event) or 'Not specified.')}")
+            restart = (contract.get("restart") or {}).get("event")
+            if restart:
+                lines.append(f"- **Proposed restart:** {inline(events.get(restart) or 'Not specified.')}")
+            lines.append("- **Gameplay only.** NPCs, memory and spoken dialogue are outside this design.")
+        else:
+            lines.extend(["", "### Linked NPC dialogue", ""])
+        spoken = []
+        quest_id = quest.get("id")
+        if quest_id and sum(item.get("id") == quest_id for item in quests) == 1:
+            for npc in content["npc_archetypes"].get("content", {}).get("npcs") or []:
+                for trigger in npc.get("dialogue_triggers") or []:
+                    eligibility = trigger.get("eligibility") or {}
+                    if eligibility.get("quest_id") != quest_id or not trigger.get("text"):
+                        continue
+                    speaker = inline(npc.get("name") or "Speaker not specified")
+                    stage = inline("quest offer" if eligibility.get("stage") == "offer" else eligibility.get("stage") or "Stage not specified")
+                    situation = inline(trigger.get("situation") or "Situation not specified")
+                    state = inline("before quest acceptance" if eligibility.get("lifecycle") == "not_started" else eligibility.get("lifecycle") or "not specified")
+                    progress = inline(eligibility.get("progress") or "not specified")
+                    test_input = "not specified"
+                    saved_test = trigger.get("manual_test")
+                    # shortcut: recognize the current saved test template only; other inputs need a typed field.
+                    if isinstance(saved_test, str) and ". Action: interact. Expect: " in saved_test:
+                        try:
+                            if DialogueTriggerMapping.model_validate(trigger).manual_test == saved_test:
+                                test_input = "interact"
+                        except ValidationError:
+                            pass
+                    spoken.append(f"- **{speaker} · {stage}:** “{inline(trigger['text'])}”  \n"
+                                  f"  {situation} (state: {state}; progress: {progress}).  \n"
+                                  f"  Proposed test input: {test_input}.")
+        if not gameplay_only:
+            lines.extend(spoken or ["- No linked NPC dialogue is recorded for this quest."])
+
+        lines.extend(["", "### Before wiring", "",
+                      "- Confirm which game events fire for each action." if gameplay_only else
+                      "- Confirm which game events fire, and resolve any disagreement between a line’s situation and its eligibility."])
+        if not quest.get("runtime"):
+            lines.append("- No quest runtime binding is recorded.")
+        if quest.get("dialogue_hooks"):
+            lines.append("- Unbound hooks are in the detailed quest section; they are not treated as NPC speech here.")
+        if specified and gameplay_only:
+            lines.append("- **Proposed manual check (not run):** Start a fresh attempt. Follow the actions in a playable order. Check that completion "
+                         "fires once, only after the final required action. Repeat from a fresh start.")
+        elif specified:
+            step = ("Start an active attempt with no objectives complete. Trigger one objective and check that the quest "
+                    "stays active. Trigger the rest and check that it completes. Repeat from a fresh attempt starting "
+                    "with each other listed action." if len(actions) > 1 else
+                    "Start an active attempt with the objective incomplete. Check that it stays active until the listed "
+                    "action, then completes when that action occurs.")
+            lines.append(f"- **Proposed manual check (not run):** {step}")
+        else:
+            lines.append("- Manual check not specified: decide the completion events first.")
+        lines.extend(["", "See the detailed design below for other quests, review notes, citations and frozen excerpts.", ""])
+        return lines
 
     @staticmethod
     def _value_lines(content: Dict[str, Any]) -> Iterable[str]:
@@ -83,7 +174,10 @@ class BlueprintBriefService:
               *, frozen_context: dict[str, Any] | None = None) -> str:
         citation_ids = set()
         sections = []
+        gameplay_only = (frozen_context or {}).get("gameplay_only") is True
         for label, field in self.SECTIONS:
+            if gameplay_only and field in {"npc_archetypes", "npc_memory_design"}:
+                continue
             section = (frozen_context["content"][field] if frozen_context is not None else getattr(blueprint, field)) or {}
             content = section.get("content", {}) if isinstance(section, dict) else {}
             citations = section.get("citations", []) if isinstance(section, dict) else []
@@ -122,6 +216,7 @@ class BlueprintBriefService:
         lines = [
             f"# {blueprint.title}",
             "",
+            *(self._quest_handoff(frozen_context["content"], gameplay_only=gameplay_only) if frozen_context is not None else []),
             "## Blueprint status",
             f"- Status: {blueprint.status}",
             f"- Current runtime readiness: {readiness['status']}" if frozen_context is not None else f"- Runtime readiness: {readiness['status']}",

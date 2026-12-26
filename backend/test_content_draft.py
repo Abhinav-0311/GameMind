@@ -49,6 +49,99 @@ def test_explicit_source_quest_facts_cannot_be_reauthored_in_generation_or_revis
     assert provider._source_quest_facts([table]) == [{"objective": "Collect 5 crystals", "reward": "100 gold", "source_chunk_ids": [evidence[0]["chunk_id"]]}]
 
 
+@pytest.mark.parametrize("invalid,reorder", [(None, False), (None, True), ("unknown_ref", False),
+    ("wrong_citation", False), ("objective_override", False), ("reward_override", False),
+    ("duplicate_ref", False), ("unselected", False), ("position", False)])
+def test_gemini_generation_binds_exact_frostpeak_quest_facts_without_model_recitation(invalid, reorder):
+    from unittest.mock import Mock
+
+    from app.design_agent.gemini_provider import GeminiDesignAgentProvider, GeminiProvider
+    from app.design_agent.llm_provider import NvidiaStructuredOutputError
+    from test_gemini_provider import config, interaction, sdk
+
+    ash = ("Reclaim the Ash Pass border post. Players must clear guards and raise the Northern flag.", "100 gold and 250 XP.")
+    mining = ("Mine 5 chunks of raw sky-iron ore from the cliffside veins.", "150 gold and sky-iron gear.")
+    draft = content_draft_fixture(governed_artifact())
+    for section in draft.values():
+        section["citations"] = ["S0"]
+    draft["npc_archetypes"]["content"]["npcs"][0]["source_chunk_ids"] = ["S0"]
+    quests = draft["quest_hooks"]["content"]["quests"]
+    quest = quests[0]
+    quest.pop("objective")
+    quest.pop("reward")
+    quest.pop("source_chunk_ids")
+    quest.update(title="Reclaim the Ash Pass border post", source_quest_ref="Q0")
+    quests.append({**quest, "title": "Mine 5 chunks of raw sky-iron ore", "source_quest_ref": "Q1",
+                   "objectives": [{"objective": "Mine raw sky-iron ore",
+                                   "completion_action": "Gather a total of 5 chunks of raw sky-iron ore from cliffside veins"}]})
+    lines = draft["npc_archetypes"]["content"]["npcs"][0]["dialogue_triggers"]
+    for line in lines:
+        line.pop("quest_index")
+        line["quest_ref"] = "Q0"
+    if reorder:
+        quests.reverse()
+    if invalid == "unselected":
+        quests.pop(0)
+    elif invalid == "position":
+        lines[0]["quest_index"] = 0
+    elif invalid == "unknown_ref":
+        quest["source_quest_ref"] = "Q99"
+    elif invalid == "wrong_citation":
+        quest["source_chunk_ids"] = ["S1"]
+    elif invalid == "duplicate_ref":
+        quests[1]["source_quest_ref"] = "Q0"
+    elif invalid == "objective_override":
+        quest["objective"] = "Clear the guards."
+    elif invalid == "reward_override":
+        quest["reward"] = "900 gold."
+
+    source_id = "11111111-1111-1111-1111-111111111111"
+    evidence = [{"chunk_id": source_id, "document_id": "frostpeak", "chunk_index": 0, "matched_sections": list(draft),
+                 "content": f"Quest Hook 1: Objective: {ash[0]} Reward: {ash[1]}\nQuest Hook 2: Objective: {mining[0]} Reward: {mining[1]}"},
+                {"chunk_id": "22222222-2222-2222-2222-222222222222", "document_id": "frostpeak", "chunk_index": 1,
+                 "matched_sections": ["quest_hooks"], "content": "The cliffside is cold."}]
+    sent = []
+
+    def reply(request):
+        sent.append(json.loads(request.content))
+        return interaction(json.dumps(draft))
+
+    transport = GeminiProvider(config(), client=sdk(reply), budget=Mock())
+    try:
+        adapter = GeminiDesignAgentProvider(llm_provider=transport)
+        if invalid:
+            with pytest.raises(NvidiaStructuredOutputError) as rejected:
+                adapter.generate(REQUEST, evidence)
+            assert rejected.value.code == "structured_output_invalid"
+            assert rejected.value.diagnostics["repair_skipped"] == "governed_schema_failure"
+        else:
+            result = adapter.generate(REQUEST, evidence)
+            records = result.content["quest_hooks"]["content"]["quests"]
+            mapped = result.content["npc_archetypes"]["content"]["npcs"][0]["dialogue_triggers"]
+            assert mapped[0]["eligibility"]["quest_id"] == records[int(reorder)]["id"]
+            assert "quest_ref" not in mapped[0]
+            if reorder:
+                assert records[1]["objective"] == ash[0]
+                return
+            assert [(record["objective"], record["reward"]) for record in records] == [ash, mining]
+            assert records[1]["objectives"] == [mining[0]]
+            assert records[1]["state_contract"]["event_actions"]["q2_objective_1_completed"] == (
+                "Complete when the player has mined at least 5 chunks of raw sky-iron ore from the cliffside veins.")
+            assert all(record["source_chunk_ids"] == [source_id] and "source_quest_ref" not in record for record in records)
+            prompt_facts = json.loads(sent[0]["input"].split("\n", 1)[1])["source_quest_facts"]
+            assert [(fact["source_quest_ref"], fact["objective"], fact["reward"], fact["source_chunk_ids"])
+                    for fact in prompt_facts] == [("Q0", *ash, ["S0"]), ("Q1", *mining, ["S0"])]
+            schema = sent[0]["response_format"][0]["schema"]
+            source_records = [value for value in schema["$defs"].values() if "source_quest_ref" in value.get("properties", {})]
+            assert len(source_records) == 2
+            assert all(not {"objective", "reward", "source_chunk_ids"} & branch["properties"].keys()
+                       for branch in source_records)
+            assert [branch["properties"]["source_quest_ref"]["const"] for branch in source_records] == ["Q0", "Q1"]
+        assert len(sent) == 1
+    finally:
+        transport.close()
+
+
 def test_assembly_preserves_authored_content_and_leaves_server_owned_quest_fields_unset():
     source = governed_artifact()
     draft = content_draft_fixture(source)
@@ -78,6 +171,225 @@ def test_assembly_preserves_authored_content_and_leaves_server_owned_quest_field
     assert "unverified implementation proposals" in npc["assumptions"][-1]
     assert "unverified implementation proposals" in quest["assumptions"][-1]
     assert validate_generated_blueprint(result, design_contract_version=2)
+
+
+# Reduced from the E100 Fresh Frostpeak v1; the full replay stays in private QA evidence.
+_FROSTPEAK_MINING = "Mine 5 chunks of raw sky-iron ore from the cliffside veins."
+_FROSTPEAK_SUBOBJECTIVE = {"objective": "Mine raw sky-iron ore from cliffside veins",
+                         "completion_action": "Extract 5 chunks of raw sky-iron ore from the cliffside veins"}
+
+
+@pytest.mark.parametrize("objective,action", [
+    (_FROSTPEAK_SUBOBJECTIVE["objective"], _FROSTPEAK_SUBOBJECTIVE["completion_action"]),
+    # E107: the state objective omits the location, but the event describes the cited vein and count.
+    ("Mine raw sky-iron ore", "Gather a total of 5 chunks of raw sky-iron ore from cliffside veins"),
+    # E113: the state objective is verbatim; only the event wording is abbreviated.
+    (_FROSTPEAK_MINING, "Collect 5 chunks of raw sky-iron ore."),
+    (_FROSTPEAK_MINING, "Gather 5 chunks of raw sky-iron ore from cliffside veins."),
+], ids=["extract-from-veins", "gather-total-with-short-objective", "collect-with-verbatim-objective", "gather-from-veins"])
+def test_fresh_frostpeak_keeps_source_quantity_in_objective_and_minimum_completion(objective, action):
+    from app.design_agent.nvidia_provider import NvidiaDesignAgentProvider
+    from test_nvidia_design_agent_provider import BlueprintCapturingProvider
+
+    artifact = governed_artifact()
+    quest = artifact["quest_hooks"]["content"]["quests"][0]
+    chunk_id = quest["source_chunk_ids"][0]
+    quest.update(objective=_FROSTPEAK_MINING, reward="150 gold and sky-iron gear.")
+    state = quest["state_contract"]
+    state["objectives"] = [state["objectives"][0]]
+    item = state["objectives"][0]
+    item["objective"] = objective
+    state["event_actions"][item["event"]] = action
+    evidence = [{"chunk_id": chunk_id, "document_id": "frostpeak", "chunk_index": 0,
+                 "matched_sections": list(artifact),
+                 "content": f"Quest Hook 2: Objective: {_FROSTPEAK_MINING} Reward: 150 gold and sky-iron gear."}]
+    provider = NvidiaDesignAgentProvider(llm_provider=BlueprintCapturingProvider(artifact, source_ids={chunk_id: "S0"}))
+    result = provider.generate(REQUEST, evidence).content
+    quest = result["quest_hooks"]["content"]["quests"][0]
+    event = quest["state_contract"]["objectives"][0]["event"]
+    assert quest["objectives"] == [_FROSTPEAK_MINING]
+    assert quest["state_contract"]["event_actions"][event] == (
+        "Complete when the player has mined at least 5 chunks of raw sky-iron ore from the cliffside veins."
+    )
+    assert quest["reward"] == "150 gold and sky-iron gear." and quest["runtime"] is None
+    gaps = assess_artifact_quality(result, review_request=REQUEST, evidence=evidence)["request_coverage_gaps"]
+    assert not {gap["code"] for gap in gaps} & {"quest_quantity_coverage", "quest_source_quantity_coverage"}
+
+
+@pytest.mark.parametrize("action", [
+    "Gather a total of 6 chunks of raw sky-iron ore from cliffside veins",
+    "Gather a total of 5 chunks of raw sky-iron ore from the old mine",
+    "Gather a total of 5 chunks of raw sky-iron ore from cliffside veins after sealing the gate",
+])
+def test_short_mining_objective_is_not_rewritten_when_completion_disagrees_with_source(action):
+    draft = content_draft_fixture(governed_artifact())
+    quest = draft["quest_hooks"]["content"]["quests"][0]
+    quest.update(objective=_FROSTPEAK_MINING, objectives=[{"objective": "Mine raw sky-iron ore", "completion_action": action}])
+    facts = [{"objective": _FROSTPEAK_MINING, "source_chunk_ids": quest["source_chunk_ids"]}]
+    actual = assemble_content_draft(draft, source_quests=facts)["quest_hooks"]["content"]["quests"][0]
+    assert actual["objectives"] == ["Mine raw sky-iron ore"]
+    assert actual["state_contract"]["event_actions"]["q1_objective_1_completed"] == action
+
+
+@pytest.mark.parametrize("source,action,cited", [
+    ("Mine exactly 5 chunks of raw sky-iron ore from the cliffside veins.", _FROSTPEAK_SUBOBJECTIVE["completion_action"], True),
+    (_FROSTPEAK_MINING, "Mine 5 chunks of raw sky-iron ore from the cliffside veins after sealing the gate", True),
+    (_FROSTPEAK_MINING, "Collect 5 chunks of raw sky-iron ore", True),  # Abbreviated objective too.
+    (_FROSTPEAK_MINING, _FROSTPEAK_SUBOBJECTIVE["completion_action"], False),
+])
+def test_counted_mining_leaves_exact_unmatched_or_uncited_requirements_untouched(source, action, cited):
+    draft = content_draft_fixture(governed_artifact())
+    quest = draft["quest_hooks"]["content"]["quests"][0]
+    quest.update(objective=source, objectives=[{**_FROSTPEAK_SUBOBJECTIVE, "completion_action": action}])
+    facts = [{"objective": source, "source_chunk_ids": quest["source_chunk_ids"] if cited else ["unrelated"]}]
+    actual = assemble_content_draft(draft, source_quests=facts)["quest_hooks"]["content"]["quests"][0]
+    assert actual["objectives"] == [_FROSTPEAK_SUBOBJECTIVE["objective"]]
+    assert actual["state_contract"]["event_actions"]["q1_objective_1_completed"] == action
+
+
+@pytest.mark.parametrize("support", [None, "source", "human"])
+def test_fresh_confirmed_restart_omits_unspecified_quest_log_prompt(support):
+    from app.design_agent.nvidia_provider import NvidiaDesignAgentProvider
+    from test_nvidia_design_agent_provider import BlueprintCapturingProvider
+
+    artifact = governed_artifact()
+    quest = artifact["quest_hooks"]["content"]["quests"][0]
+    quest.update(objective=_FROSTPEAK_MINING, reward="150 gold and sky-iron gear.")
+    old_action = "Player confirms restart via quest log prompt."
+    contract = quest["state_contract"]
+    contract["event_actions"][contract["restart"]["event"]] = old_action
+    chunk_id = quest["source_chunk_ids"][0]
+    direction = "Use the quest log for confirmed restarts."
+    evidence = [{"chunk_id": chunk_id, "document_id": "frostpeak", "chunk_index": 0,
+                 "matched_sections": list(artifact),
+                 "content": f"Quest Hook 2: Objective: {_FROSTPEAK_MINING} Reward: 150 gold and sky-iron gear."}]
+    if support == "source":
+        evidence[0]["content"] = direction + "\n\n" + evidence[0]["content"]
+    plan = {**REQUEST, "objective": direction} if support == "human" else REQUEST
+    adapter = NvidiaDesignAgentProvider(llm_provider=BlueprintCapturingProvider(artifact, source_ids={chunk_id: "S0"}))
+    result = adapter.generate(plan, evidence).content["quest_hooks"]["content"]["quests"][0]
+    state = result["state_contract"]
+    assert state["restart"]["clear_flags"] == state["completion"]["required_flags"]
+    assert state["restart"]["lifecycle"] == "active"
+    assert state["event_actions"][state["restart"]["event"]] == (old_action if support else "Player confirms restart.")
+
+
+@pytest.mark.parametrize("support", [None, "source", "reviewer", "unsupported_document"])
+def test_explicit_confirmation_policy_owns_restart_without_guessing_other_prerequisites(support):
+    from app.design_agent.nvidia_provider import NvidiaDesignAgentProvider
+    from test_nvidia_design_agent_provider import BlueprintCapturingProvider
+
+    original = governed_artifact()
+    quest = original["quest_hooks"]["content"]["quests"][0]
+    chunk_id = quest["source_chunk_ids"][0]
+    quest.update(objective="Recover 3 brass tokens from the archive.", reward="An archive pass.")
+    state = quest["state_contract"]
+    restart_event = state["restart"]["event"]
+    action = "Player confirms quest restart at the observatory."
+    state["event_actions"][restart_event] = action
+    objective = "Draft a handoff. Require a player-confirmed restart for each quest."
+    source = "Quest Hook 1: Objective: Recover 3 brass tokens from the archive. Reward: An archive pass."
+    if support == "source":
+        source = "The player can only restart at the observatory.\n\n" + source
+    if support == "reviewer":
+        objective += " Restart is only available at the observatory."
+    if support == "unsupported_document":
+        source = "### Level 3: Archive\n\nFocus: exploration and puzzle-solving."
+    evidence = [{"chunk_id": chunk_id, "document_id": "tidelight", "chunk_index": 0,
+                 "matched_sections": list(original), "content": source}]
+    adapter = NvidiaDesignAgentProvider(llm_provider=BlueprintCapturingProvider(original, source_ids={chunk_id: "S0"}))
+    result = adapter.generate({**REQUEST, "objective": objective}, evidence).content["quest_hooks"]["content"]["quests"][0]
+    actual = result["state_contract"]
+    assert actual["event_actions"][actual["restart"]["event"]] == (action if support else "Player confirms restart.")
+    assert set(actual["restart"]["clear_flags"]) == set(actual["completion"]["required_flags"])
+
+
+def test_other_gdd_derives_cumulative_count_and_independent_actions_from_cited_objectives():
+    draft = content_draft_fixture(governed_artifact())
+    quests = draft["quest_hooks"]["content"]["quests"]
+    count = "Recover 3 brass tokens from the archive."
+    combined = "Restore the lighthouse. Players must light the beacon and open the sea gate in either order."
+    quests.append(copy.deepcopy(quests[0]))
+    quests[0].update(objective=count, objectives=[{"objective": count, "completion_action": "Collect 3 brass tokens."}])
+    quests[1].update(objective=combined, objectives=[{"objective": "Restore the lighthouse.",
+                     "completion_action": "Light the beacon and open the sea gate."}])
+    facts = [{"objective": q["objective"], "source_chunk_ids": q["source_chunk_ids"]} for q in quests]
+    tokens, lighthouse = assemble_content_draft(draft, source_quests=facts)["quest_hooks"]["content"]["quests"]
+    state = tokens["state_contract"]
+    item, = state["objectives"]
+    assert item["objective"] == count
+    assert state["event_actions"][item["event"]] == "Complete when the player has recovered at least 3 brass tokens from the archive."
+    state = lighthouse["state_contract"]
+    assert lighthouse["objectives"] == ["Light the beacon", "Open the sea gate"]
+    first, second = [item["flag"] for item in state["objectives"]]
+    assert first != second and state["completion"]["mode"] == "all"
+    assert set(state["completion"]["required_flags"]) == {first, second}
+
+
+# E111 replay: the provider kept both actions in prose but returned a single state objective.
+@pytest.mark.parametrize("case", ["combined", "source_orders_actions", "action_adds_condition", "uncited"])
+def test_fresh_ash_pass_splits_only_the_cited_unordered_guard_and_flag_actions(case):
+    from app.design_agent.contracts import QuestStateContract
+
+    draft = content_draft_fixture(governed_artifact())
+    quest = draft["quest_hooks"]["content"]["quests"][0]
+    goal = "Reclaim the Ash Pass border post."
+    combined = "Clear guards and raise the Northern flag."
+    source = f"{goal} Players must clear guards and raise the Northern flag."
+    if case == "source_orders_actions":
+        source = source.replace("and raise", "and then raise")
+        combined = combined.replace("and raise", "and then raise")
+    elif case == "action_adds_condition":
+        combined = combined.rstrip(".") + " after speaking to Kaelen."
+    quest.update(objective=source, reward="100 gold and 250 XP.",
+                 objectives=[{"objective": goal, "completion_action": combined}])
+    facts = [{"objective": source,
+              "source_chunk_ids": quest["source_chunk_ids"] if case != "uncited" else ["unrelated"]}]
+    repaired = assemble_content_draft(draft, source_quests=facts)["quest_hooks"]["content"]["quests"][0]
+    state = QuestStateContract.model_validate(repaired["state_contract"])
+    if case != "combined":
+        assert repaired["objectives"] == [goal] and len(state.objectives) == 1
+        assert state.event_actions[state.objectives[0].event] == combined
+        return
+
+    assert repaired["objective"] == source and repaired["reward"] == "100 gold and 250 XP."
+    assert repaired["objectives"] == ["Clear guards", "Raise the Northern flag"]
+    assert [o.objective for o in state.objectives] == repaired["objectives"]
+    assert [state.event_actions[o.event] for o in state.objectives] == repaired["objectives"]
+    assert len({o.event for o in state.objectives}) == len({o.flag for o in state.objectives}) == 2
+    required = set(state.completion.required_flags)
+    assert state.completion.mode == "all" and state.completion.reevaluate_on == "each_objective_update"
+    assert required == {o.flag for o in state.objectives} == set(state.restart.clear_flags)
+    events = {o.event: o.flag for o in state.objectives}
+    for first, second in (tuple(events), tuple(reversed(events))):
+        done = {events[first]}
+        assert not required <= done
+        done.add(events[second])
+        assert required <= done
+
+
+@pytest.mark.parametrize("stage,situation,prefix", [
+    ("progress", "Incomplete Ash Pass or sky-iron objectives", "In progress"),
+    ("completion", "Reclaiming the Ash Pass border post and mining sky-iron completed", "Completed"),
+])
+def test_fresh_frostpeak_labels_show_only_the_linked_quest(stage, situation, prefix):
+    draft = content_draft_fixture(governed_artifact())
+    quests = draft["quest_hooks"]["content"]["quests"]
+    quests.append(copy.deepcopy(quests[0]))
+    quests[0].update(title="Reclaim the Ash Pass border post", objective="Reclaim the Ash Pass border post.")
+    quests[1].update(title="Mine 5 chunks of raw sky-iron ore", objective=_FROSTPEAK_MINING)
+    npc = draft["npc_archetypes"]["content"]["npcs"][0]
+    npc["dialogue_triggers"] = [dict(npc["dialogue_triggers"][0], stage=stage, quest_index=index, situation=situation)
+                               for index in range(2)]
+    npc["dialogue_triggers"].append(dict(npc["dialogue_triggers"][0], quest_index=0,
+                                        situation="At the Wash Gate, after hearing the bell"))
+    actual = assemble_content_draft(draft)["npc_archetypes"]["content"]["npcs"][0]["dialogue_triggers"]
+    assert [line["situation"] for line in actual] == [f"{prefix}: {quest['title']}" for quest in quests] + [
+        "At the Wash Gate, after hearing the bell"
+    ]
+    assert [line["eligibility"]["quest_id"] for line in actual] == ["quest_1", "quest_2", "quest_1"]
+    assert [line["text"] for line in actual] == [line["text"] for line in npc["dialogue_triggers"]]
+    assert all(line["situation"] in line["manual_test"] for line in actual)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -197,6 +509,11 @@ def test_failure_requires_an_event_not_ordinary_unfinished_progress(rule, blocke
     ("quest_offer", "progress", 0, True),
     ("greeting", "greeting", 0, False),
     ("greeting", "greeting", None, False),
+    ("Initial encounter before quest acceptance", "greeting", 0, True),
+    ("Before quest acceptance.", "greeting", 0, True),
+    ("Initial encounter before quest acceptance", "greeting", None, False),
+    ("First interaction after quest acceptance", "greeting", 0, False),
+    ("Before accepting another quest during the active attempt", "greeting", 0, False),
     ("Reminder during active incomplete quest", "progress", 0, False),
     ("quest_offer", "other", None, False),
 ])
@@ -222,6 +539,9 @@ def test_dialogue_situation_does_not_silently_become_progress(situation, stage, 
                      for item in score["unresolved_assumptions"]]
         with pytest.raises(ValueError, match="Request coverage"):
             validate_design_approval(content, [], ready, confirmed, review_request=REQUEST)
+    if "before quest acceptance" in situation.lower():
+        legacy = assess_artifact_quality(content, review_request={"design_contract_version": 1})
+        assert not any(gap["code"] == "dialogue_stage_situation" for gap in legacy["request_coverage_gaps"])
     assert draft == original and ready["findings"] == []
 
 
@@ -467,3 +787,87 @@ def test_approval_numeric_guard_checks_action_facts_not_server_generated_keys():
     state["event_actions"][event] = "Defeat 99 guards at the pass"
     with pytest.raises(ValueError, match="unsupported numeric detail.*99"):
         validate_generated_blueprint(content, evidence, require_actionable=True, design_contract_version=2)
+
+
+def test_gameplay_only_is_bound_to_the_request_and_cannot_hide_dialogue_or_memory():
+    from app.design_agent.nvidia_provider import NvidiaDesignAgentProvider
+    from app.design_agent.review_policy import canonical_review_request
+    from app.design_agent.schemas import DesignAgentRunCreate
+    from test_nvidia_design_agent_provider import BlueprintCapturingProvider
+
+    scope = dict(gameplay_only=True, defer_runtime=True)
+    payload = dict(objective="Cross the ravine", document_ids=["11111111-1111-1111-1111-111111111111"], **scope)
+    assert DesignAgentRunCreate(**payload).gameplay_only
+    for conflict in (dict(gameplay_only="true"), dict(defer_runtime=False), dict(fresh_dialogue=True),
+                     dict(dialogue_policy="Always repeat"), dict(allow_unspecified_memory=True)):
+        with pytest.raises(ValidationError):
+            DesignAgentRunCreate(**{**payload, **conflict})
+    request = {**REQUEST, **scope}
+    assert canonical_review_request(request) != canonical_review_request({**request, "gameplay_only": False})
+    content = governed_artifact()
+    for section, key in (("npc_archetypes", "npcs"), ("npc_memory_design", "rules")):
+        content[section].update(content={key: []}, citations=[], confidence="Low", warnings=["Outside scope."])
+    content["unity_runtime_preview"].update(content={}, citations=[], confidence="Low", warnings=["Deferred."])
+    for quest in content["quest_hooks"]["content"]["quests"]:
+        quest.update(runtime=None, dialogue_hooks=[])
+    source_id = content["quest_hooks"]["citations"][0]
+    evidence = [{"chunk_id": source_id, "matched_sections": list(BLUEPRINT_SECTION_KEYS),
+                 "content": "The player has to cross a ravine."}]
+    capture = BlueprintCapturingProvider(content, source_ids={source_id: "S0"})
+    draft = NvidiaDesignAgentProvider(llm_provider=capture).generate(request, evidence).content
+    assert "Gameplay only" in capture.requests[0].messages[1]["content"]
+    raw = dict(summary="Check gameplay", verdict="ready_for_review", findings=[], review_mode="defect_detection",
+               source_coverage={key: "not_specified" if key.startswith("npc_") else
+                                "deferred" if key == "unity_runtime_preview" else "covered" for key in content})
+    critic = BlueprintCapturingProvider(raw)
+    score = NvidiaDesignAgentProvider(llm_provider=critic).critique(
+        draft, evidence, review_request=request).content["quality_scorecard"]
+    assert "Gameplay only" in critic.requests[0].messages[1]["content"]
+    assert score["excluded_sections"] == ["npc_archetypes", "npc_memory_design"]
+    assert not score["incomplete_sections"]
+    assert "npc_archetypes" in assess_artifact_quality(draft, review_request=REQUEST)["incomplete_sections"]
+    for section in ("npc_memory_design", "npc_archetypes", "quest_hooks"):
+        bad = copy.deepcopy(draft)
+        if section == "quest_hooks":
+            bad[section]["content"]["quests"][0]["dialogue_hooks"] = ["Follow me!"]
+        else:
+            bad[section]["citations"] = [source_id]
+        assert "Request coverage" in assess_artifact_quality(bad, review_request=request)["blockers"]
+
+
+def test_offer_revision_uses_typed_leaf_paths_and_keeps_quest_and_other_lines():
+    from app.design_agent.content_draft import assemble_content_field_revision, content_field_revision_model, content_revision_paths, project_content_revision
+
+    before = governed_artifact()
+    target = ["npc_archetypes"]
+    prefix = "/npc_archetypes/content/npcs/0/dialogue_triggers/0"
+    projected = project_content_revision(before, target)
+    assert prefix + "/stage" in content_revision_paths(projected)
+    patch = {"changes": [
+        {"artifact_path": prefix + "/stage", "replacement": "offer"},
+        {"artifact_path": prefix + "/situation", "replacement": "Before quest acceptance"},
+        {"artifact_path": prefix + "/text", "replacement": "Will you lend a hand?"},
+    ]}
+    section = assemble_content_field_revision(before, patch, target, [])["npc_archetypes"]
+    original_npc = before["npc_archetypes"]["content"]["npcs"][0]
+    new_npc = section["content"]["npcs"][0]
+    expected_id = before["quest_hooks"]["content"]["quests"][0]["id"]
+    assert new_npc["dialogue_triggers"][0]["eligibility"] == {
+        "stage": "offer", "quest_id": expected_id, "lifecycle": "not_started", "progress": "any",
+    }
+    assert new_npc["dialogue_triggers"][0]["trigger"] == original_npc["dialogue_triggers"][0]["trigger"]
+    assert new_npc["dialogue_triggers"][1:] == original_npc["dialogue_triggers"][1:]
+    with pytest.raises(ValidationError):
+        content_field_revision_model(target, before).model_validate({"changes": [
+            {"artifact_path": prefix + "/stage", "replacement": [original_npc]},
+        ]})
+
+
+def test_offer_requires_a_linked_quest_and_is_never_active():
+    from app.design_agent.contracts import DialogueEligibility
+
+    offer = {"stage": "offer", "quest_id": "quest_1", "lifecycle": "not_started", "progress": "any"}
+    assert DialogueEligibility.model_validate(offer).model_dump() == offer
+    for invalid in ({"quest_id": None}, {"lifecycle": "active"}, {"stage": "greeting"}, {"progress": "incomplete"}):
+        with pytest.raises(ValidationError):
+            DialogueEligibility.model_validate({**offer, **invalid})

@@ -301,14 +301,45 @@ def test_governed_output_rejects_missing_or_inconsistent_contract(change):
         GovernedBlueprintContent.model_validate(content)
 
 
-def test_structured_eligibility_catches_saved_partial_state_claim_without_prose_parser():
+@pytest.mark.parametrize("line", [
+    "The guards stand firm, and the flag lies low. Your resolve must yet be tested.",
+    "The border post remains contested by the Cinder Vanguard forces, and the northern flag has yet to be raised over Ash Pass.",
+    "The flag has not yet been raised.",
+])
+def test_structured_eligibility_catches_saved_partial_state_claim_without_prose_parser(line):
     content = governed_artifact()
     mapping = content["npc_archetypes"]["content"]["npcs"][0]["dialogue_triggers"][0]
-    mapping["text"] = "The guards stand firm, and the flag lies low. Your resolve must yet be tested."
+    mapping["text"] = line
     score = assess_artifact_quality(content, review_request=REQUEST)
     assert "dialogue_progress_state" in {gap["code"] for gap in score["request_coverage_gaps"]}
     mapping["text"] = "Your work at the pass is not yet finished."
     assert not assess_artifact_quality(content, review_request=REQUEST)["request_coverage_gaps"]
+
+
+@pytest.mark.parametrize("line,blocked", [
+    ("You've only mined four chunks of raw sky-iron ore.", True),
+    ("You have mined zero chunks.", True),
+    ("The cliffside veins demand our focus. We need more sky-iron secured before we can press our advantage.", False),
+    ("Mine five chunks of raw sky-iron ore.", False),
+    ("If you have mined four chunks, keep going.", False),
+    ("You have mined four chunks of granite.", False),
+])
+def test_shared_counted_progress_cannot_assert_a_fixed_inventory_count(line, blocked):
+    content = governed_artifact()
+    quest = content["quest_hooks"]["content"]["quests"][0]
+    action = "Complete when the player has mined at least 5 chunks of raw sky-iron ore from the cliffside veins."
+    state = quest["state_contract"]
+    item, omitted = state["objectives"]
+    state["objectives"] = [item]
+    item["objective"] = "Mine 5 chunks of raw sky-iron ore from the cliffside veins."
+    quest.update(objective=item["objective"], objectives=[item["objective"]])
+    state["event_actions"].pop(omitted["event"])
+    state["event_actions"][item["event"]] = action
+    state["completion"]["required_flags"] = [item["flag"]]
+    state["restart"]["clear_flags"] = [item["flag"]]
+    content["npc_archetypes"]["content"]["npcs"][0]["dialogue_triggers"][0]["text"] = line
+    gaps = assess_artifact_quality(content, review_request=REQUEST)["request_coverage_gaps"]
+    assert ("dialogue_progress_state" in {gap["code"] for gap in gaps}) is blocked
 
 
 @pytest.mark.parametrize("fault", ["missing", "stale", "noop", "wrong_section", "bad_quote"])
@@ -1108,7 +1139,8 @@ def test_adapter_applies_citation_contract_to_generation_and_revision_wire(guide
         assert "explicit player actions in quests" in task
         assert "Preserve source numerals verbatim" in task
     generation_task = calls[0]["messages"][1]["content"]
-    assert "zero-based index of a returned quest" in generation_task
+    assert "quest_index is zero-based (0/1)" in generation_task
+    assert "use exact quest titles in prose" in generation_task
     assert "server derives quest IDs, flags and state bookkeeping" in generation_task
     assert "Never treat an unfinished objective as failure" in generation_task
     assert "failure_states empty" in generation_task
@@ -1132,6 +1164,18 @@ def test_grounded_generation_keeps_existing_syntax_recovery_without_repairing_co
     assert len(calls) == 1 and result.metadata["local_recovery"]
     assert result.metadata["recovery_requires_review"] and result.metadata["repair_attempts"] == 0
     assert result.content == model.model_validate(content).model_dump()
+
+
+def test_cited_level_identifier_is_not_an_item_count_or_a_substitute_for_one():
+    from app.design_agent.grounding import _quest_quantities
+
+    evidence = [{"chunk_id": "a", "matched_sections": ["quest_hooks"], "content": "### Level 3: Glass House"}]
+    amounts = _quest_quantities({"source_chunk_ids": ["a"]}, evidence)
+    assert amounts("Leave Level 3 Glass House.") == set()
+    assert amounts("Collect 3 keys in Level 3: Glass House.") == {"3"}
+    assert amounts("Reach level 3.") == {"3"}
+    assert amounts("Reach Level 3 Glass Houseboat.") == {"3"}
+    assert _quest_quantities({"source_chunk_ids": ["b"]}, evidence)("Leave Level 3 Glass House.") == {"3"}
 
 
 def test_governed_quantity_cannot_disappear_from_objective_or_completion_action():

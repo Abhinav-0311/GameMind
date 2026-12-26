@@ -20,7 +20,7 @@ test("field correction sends action and exact paths bound to the current artifac
     sent = JSON.parse(options.body); return Response.json({ status: "awaiting_review" });
   });
   const body = { decision: "request_correction", artifact_id: "draft", reason: "Use spoken dialogue.",
-    target_paths: ["/quest_hooks/content/quests/1/dialogue_hooks/0"] };
+    target_paths: ["/quest_hooks/content/quests/1/dialogue_hooks/0", "/npc_archetypes/content/npcs/0/dialogue_triggers/0/text"] };
   await api.reviewDesignAgentRun("run", body);
   assert.deepEqual(sent, body);
 });
@@ -38,15 +38,22 @@ test("correction chooser exposes only allowed text leaves and their dependent ef
   const modal = await loadCorrectionComponent("ModalDialog");
   const component = await loadCorrectionComponent("FieldCorrectionDialog", { "./ModalDialog": modal });
   const content = { quest_hooks: { content: { quests: [{ reward: "keep", objectives: ["keep"], dialogue_hooks: ["Current hook"] }] } },
-    npc_archetypes: { content: { npcs: [{ dialogue_triggers: [{ situation: "Quest 0 progress", text: "Keep speech", eligibility: { quest_id: "quest_1" } }] }] } },
+    npc_archetypes: { content: { npcs: [{ name: "Eldrin", dialogue_hooks: ["Current speech"],
+      dialogue_triggers: [{ situation: "Quest 0 progress", text: "Current speech", eligibility: { quest_id: "quest_1" } }] }] } },
     unity_runtime_preview: { content: { target_platform: "Windows PC" } } };
   const fields = component.correctionFields(content);
+  assert.equal(fields.find(field => field.speechTrigger)?.speechTrigger,
+    content.npc_archetypes.content.npcs[0].dialogue_triggers[0]);
   assert.deepEqual(JSON.parse(JSON.stringify(fields.map((field) => field.path))), [
-    "/quest_hooks/content/quests/0/dialogue_hooks/0", "/npc_archetypes/content/npcs/0/dialogue_triggers/0/situation"]);
+    "/quest_hooks/content/quests/0/dialogue_hooks/0", "/npc_archetypes/content/npcs/0/dialogue_triggers/0/situation",
+    "/npc_archetypes/content/npcs/0/dialogue_triggers/0/text"]);
   const html = renderToStaticMarkup(React.createElement(component.CorrectionFieldChoices,
     { fields, selected: fields.map((field) => field.path), disabled: false, onChange: () => {} }));
   assert.match(html, /Current hook/);
   assert.match(html, /Quest 0 progress/);
+  assert.match(html, /Spoken line/);
+  assert.match(html, /Current speech/);
+  assert.match(html, /trigger, eligibility and repeat rules stay unchanged/);
   assert.match(html, /manual_test/);
   assert.match(html, /creative proposals/);
   const dialog = renderToStaticMarkup(React.createElement(component.default,
@@ -77,6 +84,9 @@ const moreAdvisories = [
     paths: ["/quest_hooks/content/quests/0/dialogue_hooks"], values: { objective: "Mine 5 ore.", dialogue_hooks: [] } },
   { ...advisory, id: "note-label", check: "quest_label_in_assumptions",
     values: { note: "Associated with Quest 0", quest_id: "quest_1" } },
+  { ...advisory, id: "narrated-hook", check: "quest_dialogue_narration", severity: "low",
+    paths: ["/quest_hooks/content/quests/0/dialogue_hooks/0"],
+    values: { dialogue: "Eldrin notes that <the flag> remains lowered.", npc_name: "Eldrin" } },
   { ...advisory, id: "runtime-value", check: "runtime_value_without_support",
     paths: ["/unity_runtime_preview/content/primary_input"],
     values: { value: "<Keyboard and Mouse>", evidence_ids: ["source-1"], decision_ids: ["decision-1"] } },
@@ -92,6 +102,80 @@ async function loadComponent(name) {
     createRequire(import.meta.url), compiled, compiled.exports);
   return compiled.exports.default;
 }
+
+const handoffArtifact = {
+  artifact_type: "draft", immutable: false,
+  content: {
+    quest_hooks: { content: { quests: [{
+      id: "quest_1", title: "Phishing Office", objective: "Find a safe route.", reward: null,
+      dialogue_hooks: ["PATCH warns Adi about the doors."],
+      state_contract: { completion: { mode: "all", required_flags: ["door"] },
+        objectives: [{ flag: "door", event: "door_entered", objective: "Leave through the safe door." }],
+        failure: { events: ["wrong_route"] }, restart: { event: "reset" },
+        event_actions: { door_entered: "Interact with the proposed secure door.",
+          wrong_route: "Choose a fake door.", reset: "Confirm a new attempt." } },
+    }] } },
+    npc_archetypes: { content: { npcs: [
+      { name: "PATCH", dialogue_triggers: [
+        { text: "You made that trap look foolish.", situation: "Phishing Office completion",
+          eligibility: { quest_id: "quest_1", stage: "completion", lifecycle: "completed", progress: "complete" } },
+        { text: "Independent greeting", eligibility: { quest_id: null } },
+      ] },
+      { name: "Jay", dialogue_triggers: [{ text: "Wrong mission line", eligibility: { quest_id: "quest_2" } }] },
+    ] } },
+  },
+};
+
+test("quest handoff shows verbatim scoped speech, its trigger, and proposed events for a failed draft", async () => {
+  const Handoff = await loadComponent("QuestHandoff");
+  const html = renderToStaticMarkup(Handoff({ artifact: handoffArtifact, status: "failed" }));
+  for (const value of [/Quest handoff/, /Find a safe route/, /You made that trap look foolish/, /Phishing Office completion/,
+    /Completed quest/, /Draft · run stopped/, /Needs designer decision/, /Interact with the proposed secure door/,
+    /Reward not specified/, /View quest details/, /Workflow trace/]) assert.match(html, value);
+  assert.match(html, /<details[^>]*>.*Unbound quest hooks.*PATCH warns Adi about the doors\./);
+  assert.match(html, /Leave through the safe door.*Completion event.*Interact with the proposed secure door/);
+  assert.match(html, /Failure.*Choose a fake door.*Restart.*Confirm a new attempt/);
+  assert.doesNotMatch(html, /Independent greeting|Wrong mission line|Approved design|type="submit"/);
+});
+
+test("only eligible speech on a mutable review draft gets a direct rewrite action", async () => {
+  const Handoff = await loadComponent("QuestHandoff");
+  const trigger = handoffArtifact.content.npc_archetypes.content.npcs[0].dialogue_triggers[0];
+  const corrections = { paths: new Map([[trigger, "/npc_archetypes/content/npcs/0/dialogue_triggers/0/text"]]), busy: false };
+  const render = (status, immutable = false) => renderToStaticMarkup(Handoff({
+    artifact: { ...handoffArtifact, immutable }, status, corrections,
+  }));
+  assert.match(render("awaiting_review"), /Rewrite line · PATCH · Completion/);
+  assert.doesNotMatch(render("failed"), /Rewrite line/);
+  assert.doesNotMatch(render("awaiting_review", true), /Rewrite line/);
+  corrections.paths.clear();
+  assert.doesNotMatch(render("awaiting_review"), /Rewrite line/);
+});
+
+test("quest handoff distinguishes an immutable approved final from a mutable draft", async () => {
+  const Handoff = await loadComponent("QuestHandoff");
+  const final = { ...handoffArtifact, artifact_type: "final", immutable: true };
+  const approved = renderToStaticMarkup(Handoff({ artifact: final, status: "completed" }));
+  assert.match(approved, /Approved design/);
+  assert.match(approved, /not verified runtime bindings/);
+  assert.doesNotMatch(approved, /Confirm the proposed completion/);
+  const mutable = renderToStaticMarkup(Handoff({ artifact: { ...final, immutable: false }, status: "completed" }));
+  assert.doesNotMatch(mutable, /Approved design/);
+});
+
+test("quest handoff does not invent a binding when stored state and quest links are missing", async () => {
+  const Handoff = await loadComponent("QuestHandoff");
+  const legacy = structuredClone(handoffArtifact);
+  const quest = legacy.content.quest_hooks.content.quests[0];
+  delete quest.id;
+  delete quest.state_contract;
+  const html = renderToStaticMarkup(Handoff({ artifact: legacy, status: "awaiting_review" }));
+  assert.match(html, /No NPC dialogue is linked to this quest/);
+  assert.match(html, /Completion event not specified/);
+  assert.doesNotMatch(html, /You made that trap look foolish/);
+  assert.match(renderToStaticMarkup(Handoff({ artifact: { ...legacy, content: {} }, status: "failed" })),
+    /No quests in this artifact/);
+});
 
 for (const [provider, expected, absent] of [
   ["gemini", [/Google&#x27;s Gemini API/, /free tier/, /improve its products/, /demo or non-confidential/, /Mock mode.*sends nothing/], /This run is offline/],
@@ -162,7 +246,8 @@ test("new advisories show their exact comparisons without controls or executable
   const Panel = await loadComponent("DraftQualityAdvisories");
   const html = renderToStaticMarkup(Panel({ evaluation: { artifact_id: "draft", advisories: moreAdvisories } }));
   for (const pattern of [/Mine 5 ore\./, /Dialogue hooks/, /\[\]/, /Associated with Quest 0/, /Linked quest ID/,
-    /quest_1/, /Runtime value/, /&lt;Keyboard and Mouse&gt;/, /source-1/, /decision-1/, /#runtime-/]) assert.match(html, pattern);
+    /quest_1/, /Narrated hook/, /Named NPC/, /Eldrin notes that &lt;the flag&gt;/,
+    /Runtime value/, /&lt;Keyboard and Mouse&gt;/, /source-1/, /decision-1/, /#runtime-/]) assert.match(html, pattern);
   assert.doesNotMatch(html, /<(button|input|form|select|script)\b/);
 });
 

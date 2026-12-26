@@ -7,9 +7,8 @@ from app.design_agent.contracts import (
     BLUEPRINT_SECTION_KEYS,
     BlueprintContent,
     CritiqueOutput,
-    ResearchPlan,
-    build_section_queries,
 )
+from app.design_agent.local_planner import local_research_plan
 from app.design_agent.grounding import review_targets, memory_is_unspecified
 from app.services.blueprint_service import BlueprintService
 
@@ -90,16 +89,8 @@ class MockDesignAgentProvider:
         return ProviderUsage(input_tokens=input_size, output_tokens=max(1, input_size // 3))
 
     def plan(self, objective: str, document_ids: list[str]) -> ProviderResult:
-        retrieval_query = (
-            f"{objective} game design narrative NPC levels gameplay quests runtime"
-        )
-        plan = ResearchPlan(
-            objective=objective,
-            retrieval_query=retrieval_query,
-            section_queries=build_section_queries(objective, retrieval_query),
-        )
         return ProviderResult(
-            content=plan.model_dump(),
+            content=local_research_plan(objective).model_dump(),
             model_name=self.model_name,
             usage=self._usage(objective, document_ids),
             provider_name=self.name,
@@ -111,6 +102,15 @@ class MockDesignAgentProvider:
         evidence: list[dict[str, Any]],
     ) -> ProviderResult:
         blueprint = self._extract_blueprint(evidence)
+        if plan.get("gameplay_only") is True:
+            for section in (blueprint.npc_archetypes, blueprint.npc_memory_design):
+                section.citations = []
+                section.confidence = "Low"
+                section.warnings = ["Excluded from gameplay-only design."]
+            blueprint.npc_archetypes.content.npcs = []
+            blueprint.npc_memory_design.content = {"rules": []}
+            for quest in blueprint.quest_hooks.content.quests:
+                quest.dialogue_hooks = []
         if plan.get("defer_runtime") is True:
             blueprint.unity_runtime_preview.content = {}
             blueprint.unity_runtime_preview.citations = []
@@ -179,6 +179,9 @@ class MockDesignAgentProvider:
         findings = []
         for section_name in BLUEPRINT_SECTION_KEYS:
             section = artifact.get(section_name, {})
+            if ((review_request or {}).get("gameplay_only") is True
+                    and section_name in {"npc_archetypes", "npc_memory_design"}):
+                continue  # Scope shape is checked by the shared quality gate.
             if section_name == "npc_memory_design" and memory_is_unspecified(artifact, review_request):
                 continue
             if (section_name == "unity_runtime_preview" and (review_request or {}).get("defer_runtime") is True
@@ -234,12 +237,7 @@ class MockDesignAgentProvider:
         revised = copy.deepcopy(artifact)
         targets = review_targets(rejection_reason, target_sections)
         target = targets[0]
-        extracted = self._extract_blueprint(evidence).model_dump()
-        if (review_request or {}).get("defer_runtime") is True:
-            extracted["unity_runtime_preview"] = {"content": {}, "citations": [], "confidence": "Low",
-                                                   "warnings": ["Runtime integration explicitly deferred for design-only review."]}
-            for quest in extracted["quest_hooks"]["content"]["quests"]:
-                quest["runtime"] = None
+        extracted = self.generate(review_request or {}, evidence).content
         for selected in targets:
             revised[selected] = extracted[selected]
         if target == "level_design_suggestions":

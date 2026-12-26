@@ -210,10 +210,15 @@ class RAGService:
                     page_text = page.extract_text()
                     if page_text:
                         text += page_text + "\n"
-                return text
             except Exception as e:
                 logger.error(f"Failed to extract text from PDF: {e}")
                 raise ValueError(f"Could not parse PDF file: {e}")
+            if not text.strip():
+                raise ValueError(
+                    "No selectable text found in this PDF. For scanned pages, run OCR first, "
+                    "then upload a searchable PDF or export the text as TXT or Markdown."
+                )
+            return text
         else:
             # Assume plain text/markdown
             try:

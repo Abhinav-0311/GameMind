@@ -34,6 +34,7 @@ from app.design_agent.provider import (
     MockDesignAgentProvider,
     ProviderResult,
 )
+from app.design_agent.local_planner import MAX_HEADING_ROUTING_CHUNKS, add_heading_routes, add_objective_routes, local_research_plan
 from app.design_agent.llm_provider import NvidiaProviderError, NvidiaStructuredOutputError, NvidiaTruncatedOutputError
 from app.config import settings
 from app.design_agent.finding_reviews import content_digest
@@ -49,7 +50,7 @@ from app.models.design_agent import (
     DesignAgentReviewEvent,
     DesignAgentRun,
 )
-from app.models.document import Document
+from app.models.document import Document, DocumentChunk
 from app.models.design_decision import DesignDecision
 from app.services.rag_service import RAGService
 
@@ -125,9 +126,11 @@ class DesignAgentWorkflow:
             "document_ids": [str(document_id) for document_id in run.document_ids],
             "max_revisions": run.max_revisions,
             "revision_count": run.revision_count,
+            "local_planner": (run.model_config or {}).get("local_planner") is True,
             "fresh_dialogue": bool((run.model_config or {}).get("fresh_dialogue")),
             "dialogue_policy": (run.model_config or {}).get("dialogue_policy"),
             "defer_runtime": (run.model_config or {}).get("defer_runtime") is True,
+            "gameplay_only": (run.model_config or {}).get("gameplay_only") is True,
             "allow_unspecified_memory": (run.model_config or {}).get("allow_unspecified_memory") is True,
             "design_contract_version": (run.model_config or {}).get("design_contract_version", 1),
         }
@@ -184,11 +187,12 @@ class DesignAgentWorkflow:
                     if saved:
                         from app.design_agent.field_corrections import pointer_value
                         original = db.get(DesignAgentArtifact, decision.artifact_id)
+                        dependent_paths = dict.fromkeys(path for effect in request.details['dependent_effects']
+                            for path in (effect['path'], *effect.get('additional_paths', [])))
                         request.details = {**request.details, 'dependent_changes': [
-                            {'path': effect['path'], 'before': pointer_value(original.content, effect['path']),
-                             'after': pointer_value(latest.content, effect['path'])}
-                            for effect in request.details['dependent_effects']
-                            if pointer_value(original.content, effect['path']) != pointer_value(latest.content, effect['path'])]}
+                            {'path': path, 'before': pointer_value(original.content, path), 'after': pointer_value(latest.content, path)}
+                            for path in dependent_paths
+                            if pointer_value(original.content, path) != pointer_value(latest.content, path)]}
                     db.commit()
 
     def _claim_correction(self, run_id, decision):
@@ -396,6 +400,8 @@ class DesignAgentWorkflow:
         node_name: str,
         call: Callable[[], ProviderResult],
         persist: Callable[[Session, DesignAgentRun, ProviderResult], dict[str, Any]],
+        *,
+        local_plan: bool = False,
     ) -> dict[str, Any]:
         with self._session() as db:
             run = self._load_run(db, state)
@@ -408,14 +414,14 @@ class DesignAgentWorkflow:
                 db,
                 run,
                 node_name,
-                provider_name=self.provider.name,
+                provider_name="local_planner" if local_plan else self.provider.name,
             )
             started = time.perf_counter()
             result = None
             try:
                 primary = getattr(self.provider, "primary", self.provider)
                 transport = getattr(primary, "llm_provider", None)
-                request_context = getattr(transport, "run_context", None)
+                request_context = None if local_plan else getattr(transport, "run_context", None)
                 with request_context(run.id) if request_context else nullcontext():
                     result = call()
                 update = persist(db, run, result)
@@ -465,11 +471,24 @@ class DesignAgentWorkflow:
             db.commit()
             return {"plan": plan.model_dump()}
 
+        local_plan = state.get("local_planner") is True
+
+        def plan():
+            if not local_plan:
+                return self.provider.plan(state["objective"], state["document_ids"])
+            return ProviderResult(
+                content=local_research_plan(state["objective"]).model_dump(),
+                model_name="section-queries-v1",
+                provider_name="local_planner",
+                metadata={"section_query_source": "local", "request_attempts": 0},
+            )
+
         return self._provider_node(
             state,
             "plan",
-            lambda: self.provider.plan(state["objective"], state["document_ids"]),
+            plan,
             persist,
+            local_plan=local_plan,
         )
 
     def _retrieve_evidence(self, state: DesignAgentState) -> dict[str, Any]:
@@ -520,6 +539,19 @@ class DesignAgentWorkflow:
                     game_project_id=run.game_project_id,
                     document_ids=state["document_ids"],
                 )
+                heading_routes = objective_routes = 0
+                single_gdd = (len(state["document_ids"]) == 1 and state.get("design_contract_version") == 2
+                              and run.provider_name == "gemini")
+                if single_gdd and evidence:
+                    document_id = state["document_ids"][0]
+                    chunks = db.query(DocumentChunk).join(Document).filter(
+                        Document.id == UUID(document_id),
+                        Document.game_project_id == run.game_project_id,
+                        Document.source_kind == "gdd",
+                    ).order_by(DocumentChunk.chunk_index).limit(MAX_HEADING_ROUTING_CHUNKS + 1).all()
+                    objective_routes = add_objective_routes(evidence, chunks, run.game_project_id, document_id, run.objective)
+                    if state.get("local_planner") is True:
+                        heading_routes = add_heading_routes(evidence, chunks, run.game_project_id, document_id)
                 resolved_decisions = [
                     {
                         "decision_id": str(decision.id),
@@ -560,6 +592,8 @@ class DesignAgentWorkflow:
                     details={
                         "evidence_snapshot_id": str(snapshot.id),
                         "evidence_count": len(evidence),
+                        **({"heading_routes_added": heading_routes} if state.get("local_planner") is True else {}),
+                        **({"objective_routes_added": objective_routes} if single_gdd else {}),
                         "section_evidence_counts": {
                             section_name: sum(
                                 section_name in (item.get("matched_sections") or [])
@@ -636,6 +670,7 @@ class DesignAgentWorkflow:
                     "fresh_dialogue": state.get("fresh_dialogue", False),
                     "dialogue_policy": state.get("dialogue_policy"),
                     **({"defer_runtime": True} if state.get("defer_runtime") is True else {}),
+                    **({"gameplay_only": True} if state.get("gameplay_only") is True else {}),
                     **({"allow_unspecified_memory": True} if state.get("allow_unspecified_memory") is True else {}),
                     **({"design_contract_version": 2} if state.get("design_contract_version") == 2 else {}),
                 },
@@ -950,6 +985,7 @@ class DesignAgentWorkflow:
                     state["current_artifact"],
                     state["evidence_items"],
                     require_actionable=self.provider.name in {"nvidia", "gemini"},
+                    actionable_sections={"quest_hooks"} if saved_review_request(run).get("gameplay_only") else None,
                     design_contract_version=(run.model_config or {}).get("design_contract_version", 1),
                 )
                 expected_content = copy.deepcopy(latest.content)

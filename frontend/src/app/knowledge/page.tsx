@@ -189,7 +189,7 @@ export default function KnowledgeBasePage() {
     try {
       const newDoc = await api.uploadDocument(file, uploadSourceKind);
       setReviewReadyId(newDoc.id);
-      setSuccessMsg(`${file.name} was indexed as ${sourceKindMeta[asSourceKind(newDoc.source_kind)].label}. Review it before generating a blueprint.`);
+      setSuccessMsg(`${file.name} was indexed as ${sourceKindMeta[asSourceKind(newDoc.source_kind)].label} and is ready for design review.`);
       await fetchDocuments();
       await handleViewDetails(newDoc.id);
     } catch (err) {
@@ -266,7 +266,7 @@ export default function KnowledgeBasePage() {
     try {
       const demoDoc = await api.loadFrostpeakDemoDocument();
       setReviewReadyId(demoDoc.id);
-      setSuccessMsg("Frostpeak demo GDD is indexed. Review it before generating a blueprint.");
+      setSuccessMsg("Frostpeak demo GDD is indexed and ready for design review.");
       await fetchDocuments();
       await handleViewDetails(demoDoc.id);
     } catch (err) {
@@ -327,9 +327,14 @@ export default function KnowledgeBasePage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>{error || successMsg}</span>
             {!error && reviewReadyId && (
-              <Link href={`/decisions?document=${reviewReadyId}`} className="btn-secondary shrink-0">
-                Review this source
-              </Link>
+              <div className="flex flex-wrap gap-2">
+                <Link href={`/design-agent?document=${encodeURIComponent(reviewReadyId)}`} className="btn-primary">
+                  Start design review
+                </Link>
+                <Link href={`/decisions?document=${encodeURIComponent(reviewReadyId)}`} className="btn-secondary">
+                  Review design decisions
+                </Link>
+              </div>
             )}
           </div>
         </section>
@@ -388,10 +393,10 @@ export default function KnowledgeBasePage() {
                 {loadingDemo ? "Loading demo" : "Load Frostpeak demo"}
               </button>
               <label
-                className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center rounded-xl px-4 text-sm font-semibold transition focus-within:ring-2 focus-within:ring-[var(--accent)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--card)] ${
+                className={`inline-flex min-h-11 w-full items-center justify-center rounded-xl border px-4 text-sm font-semibold transition-colors focus-within:ring-2 focus-within:ring-[var(--accent)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--card)] ${
                   uploading
-                    ? "bg-[var(--border-strong)] text-[var(--text-tertiary)]"
-                    : "bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]"
+                    ? "cursor-not-allowed border-[var(--border)] bg-[var(--card-muted)] text-[var(--text-secondary)]"
+                    : "cursor-pointer border-[var(--border-strong)] bg-[var(--action-solid)] text-[var(--on-action-solid)] hover:bg-[var(--action-solid-hover)]"
                 }`}
               >
                 {uploading ? "Uploading" : "Choose file"}

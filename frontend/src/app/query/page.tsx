@@ -36,7 +36,7 @@ export default function QueryStudioPage() {
   const [includeHistory, setIncludeHistory] = useState(false);
   const [results, setResults] = useState<QueryResult[]>([]);
   const [message, setMessage] = useState<string | null>(null);
-  const [searched, setSearched] = useState(false);
+  const [submittedQuery, setSubmittedQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>(SAMPLE_QUERIES);
@@ -53,13 +53,13 @@ export default function QueryStudioPage() {
 
   const handleSearch = async (searchQuery: string) => {
     const trimmed = searchQuery.trim();
-    if (!trimmed) return;
+    if (!trimmed || loading) return;
 
     setQuery(trimmed);
     setLoading(true);
     setError(null);
     setMessage(null);
-    setSearched(true);
+    setSubmittedQuery(trimmed);
 
     setHistory((prev) => {
       const filtered = prev.filter((item) => item !== trimmed);
@@ -74,8 +74,9 @@ export default function QueryStudioPage() {
       if (process.env.NODE_ENV === "development") {
         console.warn("Lore search unavailable:", err);
       }
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setError(errMsg || "Failed to search the local vector index. Check that the backend and Chroma are running.");
+      setError(err instanceof TypeError
+        ? "Lore Search could not connect. Check the API connection, then select Search to retry."
+        : err instanceof Error ? err.message : "Lore Search could not load results.");
       setResults([]);
     } finally {
       setLoading(false);
@@ -172,6 +173,7 @@ export default function QueryStudioPage() {
             <button
               key={sample}
               type="button"
+              disabled={loading}
               onClick={() => handleSearch(sample)}
               className="rounded-full border border-[var(--border)] bg-[var(--card-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
             >
@@ -199,7 +201,7 @@ export default function QueryStudioPage() {
                     <div>
                       <p className="page-kicker">Best match</p>
                       <h2 className="mt-3 text-2xl font-semibold tracking-normal text-[var(--foreground)]">{bestMatch.title}</h2>
-                      <p className="mt-2 text-sm text-[var(--text-secondary)]">Answer evidence for &quot;{query}&quot;</p>
+                      <p className="mt-2 text-sm text-[var(--text-secondary)]">Answer evidence for &quot;{submittedQuery}&quot;</p>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <span className="rounded-full border border-[var(--border)] bg-[var(--card-muted)] px-3 py-1 text-xs font-semibold text-[var(--foreground)]">
@@ -261,7 +263,7 @@ export default function QueryStudioPage() {
                 </div>
               </section>
             </>
-          ) : searched ? (
+          ) : error ? null : submittedQuery ? (
             <section className="panel rounded-3xl px-6 py-16 text-center">
               <p className="page-kicker">No match</p>
               <h2 className="mt-4 text-2xl font-semibold text-[var(--foreground)]">No matching lore found.</h2>
@@ -321,6 +323,7 @@ export default function QueryStudioPage() {
                 <button
                   key={item}
                   type="button"
+                  disabled={loading}
                   onClick={() => handleSearch(item)}
                   className="block min-h-10 w-full rounded-xl px-3 py-2 text-left text-sm leading-5 text-[var(--text-secondary)] transition hover:bg-[var(--card-muted)] hover:text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                 >

@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import Link from "next/link";
-import { ApiRequestError, api, getActiveProjectId } from "@/lib/api";
+import { ApiRequestError, api, getActiveProjectId, type RuntimeCreatedQuest } from "@/lib/api";
 
 interface DocumentItem {
   id: string;
@@ -76,6 +76,7 @@ function requestErrorMessage(error: unknown, fallback: string) {
     if (error.status === 401) return "Your session has ended. Sign in to continue this runtime test.";
     if (error.status === 403) return "You do not have access to this workspace or permission for this action.";
   }
+  if (error instanceof TypeError) return `${fallback} Check the API connection, then retry.`;
   return error instanceof Error ? error.message : fallback;
 }
 
@@ -89,6 +90,8 @@ export default function VerticalSliceSimulator() {
   const [selectedDocId, setSelectedDocId] = useState("");
   const [selectedNpcSlug, setSelectedNpcSlug] = useState("");
   const [isLoadingSetup, setIsLoadingSetup] = useState(true);
+  const [setupFailed, setSetupFailed] = useState(false);
+  const [setupRetry, setSetupRetry] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [questLoading, setQuestLoading] = useState(false);
   const [hintLoading, setHintLoading] = useState(false);
@@ -97,6 +100,7 @@ export default function VerticalSliceSimulator() {
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
   const [messageInput, setMessageInput] = useState("");
   const [generatedQuest, setGeneratedQuest] = useState<Quest | null>(null);
+  const [registeredQuest, setRegisteredQuest] = useState<RuntimeCreatedQuest | null>(null);
   const [acceptedQuestId, setAcceptedQuestId] = useState<string | null>(null);
   const [hintLevel, setHintLevel] = useState(1);
   const [hintText, setHintText] = useState<string | null>(null);
@@ -111,6 +115,7 @@ export default function VerticalSliceSimulator() {
     const fetchOptions = async () => {
       setIsLoadingSetup(true);
       setError(null);
+      setSetupFailed(false);
       setRequiresSignIn(false);
       setRuntimeBundle(null);
       setRuntimeReleaseError(null);
@@ -122,8 +127,9 @@ export default function VerticalSliceSimulator() {
           api.getLatestRuntimeBundle(projectId, abortController.signal)
             .then((bundle) => ({ bundle, releaseError: null }))
             .catch((error: unknown) => {
-              if (error instanceof ApiRequestError && error.status === 401) throw error;
-              return { bundle: null, releaseError: runtimeReleaseMessage(error instanceof Error ? error.message : error) };
+              if (error instanceof ApiRequestError && error.status === 404) return { bundle: null, releaseError: null };
+              if (error instanceof ApiRequestError && error.status === 409) return { bundle: null, releaseError: runtimeReleaseMessage(error.message) };
+              throw error;
             }),
         ]);
 
@@ -137,12 +143,15 @@ export default function VerticalSliceSimulator() {
           setNpcs(runtimeNpcs);
           setRuntimeBundle(bundleData);
           setRuntimeReleaseError(releaseError);
-          setSelectedDocId((current) => current || docsData[0]?.id || "");
-          setSelectedNpcSlug((current) => current || runtimeNpcs[0]?.slug || "");
+          setSelectedDocId((current) => docsData.some((doc) => doc.id === current) ? current : docsData[0]?.id || "");
+          setSelectedNpcSlug((current) => runtimeNpcs.some((npc) => npc.slug === current) ? current : runtimeNpcs[0]?.slug || "");
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (!abortController.signal.aborted) {
+          setDocuments([]);
+          setNpcs([]);
+          setSetupFailed(true);
           setRequiresSignIn(err instanceof ApiRequestError && err.status === 401);
           setError(requestErrorMessage(err, "Runtime setup could not be loaded."));
         }
@@ -154,7 +163,7 @@ export default function VerticalSliceSimulator() {
     void Promise.resolve().then(fetchOptions);
 
     return () => abortController.abort();
-  }, [projectId]);
+  }, [projectId, setupRetry]);
 
   useEffect(() => {
     if (cooldownRemaining <= 0) return;
@@ -176,7 +185,8 @@ export default function VerticalSliceSimulator() {
     [npcs, selectedNpcSlug]
   );
 
-  const setupReady = Boolean(selectedDocument && selectedNpc && runtimeBundle);
+  const setupReady = Boolean(!isLoadingSetup && !setupFailed && selectedDocument && selectedNpc && runtimeBundle);
+  const actionPending = isSending || questLoading || hintLoading;
   const hasDialogue = chatHistory.some((message) => message.sender === "npc");
   const runState = acceptedQuestId ? "Quest active" : generatedQuest ? "Quest generated" : hasDialogue ? "Dialogue ready" : "Setup";
   const playtestSteps = [
@@ -189,13 +199,21 @@ export default function VerticalSliceSimulator() {
   const resetSession = () => {
     setConversationId(null);
     setChatHistory([]);
+    setMessageInput("");
     setGeneratedQuest(null);
+    setRegisteredQuest(null);
     setAcceptedQuestId(null);
     setHintText(null);
+    setHintLevel(1);
     setCooldownRemaining(0);
     setCurrentHintLevel(0);
     setRawPayload(null);
     setError(null);
+  };
+
+  const changeRunContext = (update: (value: string) => void, value: string) => {
+    resetSession();
+    update(value);
   };
 
   const sendMessage = async (event: React.FormEvent) => {
@@ -241,6 +259,8 @@ export default function VerticalSliceSimulator() {
         },
       ]);
     } catch (err) {
+      setMessageInput(playerMessage);
+      setChatHistory(chatHistory);
       setRequiresSignIn(err instanceof ApiRequestError && err.status === 401);
       setError(requestErrorMessage(err, "NPC dialogue could not be generated."));
     } finally {
@@ -260,6 +280,7 @@ export default function VerticalSliceSimulator() {
         player_level: 5,
       });
       setGeneratedQuest(data);
+      setRegisteredQuest(null);
       setAcceptedQuestId(null);
       setHintText(null);
       setRawPayload(data);
@@ -272,12 +293,12 @@ export default function VerticalSliceSimulator() {
   };
 
   const acceptQuest = async () => {
-    if (!generatedQuest) return;
+    if (!generatedQuest || !setupReady || questLoading) return;
     setQuestLoading(true);
     setError(null);
 
     try {
-      const createdQuest = await api.createRuntimeQuest(projectId, playerId, {
+      const createdQuest = registeredQuest ?? await api.createRuntimeQuest(projectId, playerId, {
         npc_slug: generatedQuest.npc_slug,
         title: generatedQuest.title,
         description: generatedQuest.description,
@@ -293,6 +314,7 @@ export default function VerticalSliceSimulator() {
           quantity_required: objective.quantity_required,
         })),
       });
+      setRegisteredQuest(createdQuest);
 
       await api.startRuntimeQuest(projectId, playerId, createdQuest.id);
 
@@ -352,9 +374,9 @@ export default function VerticalSliceSimulator() {
         <div className="flex items-center gap-3">
           <StatusPill
             ready={setupReady && !isLoadingSetup}
-            label={isLoadingSetup ? "Loading" : runtimeReleaseError ? "Release blocked" : setupReady ? "Run ready" : "Needs setup"}
+            label={isLoadingSetup ? "Loading" : setupFailed ? "Setup unavailable" : runtimeReleaseError ? "Release blocked" : setupReady ? "Run ready" : "Needs setup"}
           />
-          <button type="button" onClick={resetSession} className="btn-secondary">
+          <button type="button" onClick={resetSession} disabled={isLoadingSetup || setupFailed || actionPending} className="btn-secondary disabled:opacity-50">
             Reset run
           </button>
         </div>
@@ -372,13 +394,15 @@ export default function VerticalSliceSimulator() {
                 Sign in
               </Link>
             ) : null}
-            <button
+            {setupFailed ? (
+              <button type="button" className="btn-secondary" onClick={() => setSetupRetry((value) => value + 1)}>Retry setup</button>
+            ) : <button
               type="button"
               onClick={() => setError(null)}
               className="rounded px-2 py-1 text-xs font-semibold text-rose-800 transition hover:bg-rose-500/10 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
             >
               Dismiss
-            </button>
+            </button>}
           </div>
         </div>
       )}
@@ -397,11 +421,11 @@ export default function VerticalSliceSimulator() {
           <SetupSelect
             label="Dialogue lore source"
             value={selectedDocId}
-            onChange={setSelectedDocId}
-            emptyText="Upload a document before running dialogue."
+            onChange={(value) => changeRunContext(setSelectedDocId, value)}
+            emptyText={setupFailed ? "Source choices are unavailable until setup reloads." : "Upload a document before running dialogue."}
             emptyHref="/knowledge"
             emptyAction="Open Knowledge"
-            disabled={isLoadingSetup}
+            disabled={isLoadingSetup || actionPending}
             options={documents.map((doc) => ({
               value: doc.id,
               label: `${doc.title} (${doc.chunks_count} chunks)`,
@@ -410,11 +434,11 @@ export default function VerticalSliceSimulator() {
           <SetupSelect
             label="NPC"
             value={selectedNpcSlug}
-            onChange={setSelectedNpcSlug}
-            emptyText={runtimeReleaseError ? "Repair the blocked runtime release before playtesting." : "Materialize an approved runtime NPC before playtesting."}
+            onChange={(value) => changeRunContext(setSelectedNpcSlug, value)}
+            emptyText={setupFailed ? "NPC choices are unavailable until setup reloads." : runtimeReleaseError ? "Repair the blocked runtime release before playtesting." : "Materialize an approved runtime NPC before playtesting."}
             emptyHref="/blueprints"
             emptyAction="Open Blueprints"
-            disabled={isLoadingSetup}
+            disabled={isLoadingSetup || actionPending}
             options={npcs.map((npc) => ({
               value: npc.slug,
               label: `${npc.name}${npc.title ? `, ${npc.title}` : ""}`,
@@ -429,8 +453,8 @@ export default function VerticalSliceSimulator() {
             Project and player scope
           </summary>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Project ID" value={projectId} onChange={setProjectId} />
-            <Field label="Player ID" value={playerId} onChange={setPlayerId} />
+            <Field label="Project ID" value={projectId} onChange={(value) => changeRunContext(setProjectId, value)} disabled={actionPending} />
+            <Field label="Player ID" value={playerId} onChange={(value) => changeRunContext(setPlayerId, value)} disabled={actionPending} />
           </div>
         </details>
       </section>
@@ -580,9 +604,10 @@ function SetupSelect({
   emptyAction: string;
   disabled: boolean;
 }) {
+  const selectId = useId();
   return (
     <div className="border-b border-[var(--border)] p-5 lg:border-b-0 lg:border-r last:border-r-0">
-      <label className="mono-label text-[var(--text-secondary)]">{label}</label>
+      <label htmlFor={options.length ? selectId : undefined} className="mono-label text-[var(--text-secondary)]">{label}</label>
       {options.length === 0 ? (
         <div className="mt-3 rounded-md border border-[var(--border)] bg-[var(--card)] p-4">
           <p className="text-sm leading-6 text-[var(--text-secondary)]">{emptyText}</p>
@@ -595,6 +620,7 @@ function SetupSelect({
         </div>
       ) : (
         <select
+          id={selectId}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           disabled={disabled}
@@ -611,13 +637,14 @@ function SetupSelect({
   );
 }
 
-function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function Field({ label, value, onChange, disabled }: { label: string; value: string; onChange: (value: string) => void; disabled: boolean }) {
   return (
     <label className="block">
       <span className="text-xs font-semibold text-[var(--text-secondary)]">{label}</span>
       <input
         type="text"
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         className="mt-2 min-h-11 w-full rounded-md border border-[var(--border-strong)] bg-[var(--card)] px-3 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
       />
@@ -800,6 +827,7 @@ function HintPanel({
                 <button
                   key={level}
                   type="button"
+                  aria-pressed={hintLevel === level}
                   onClick={() => setHintLevel(level)}
                   className={`min-h-10 rounded-md border text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
                     hintLevel === level

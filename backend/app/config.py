@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     GEMINI_RPM_MAX_WAIT_SECONDS: float = Field(60, ge=0)
     DESIGN_AGENT_FALLBACK_TO_MOCK: bool = True
     DESIGN_AGENT_FALLBACK_DISABLED_NODES: frozenset[Literal["plan", "generate_blueprint", "critique", "revise"]] = frozenset({"revise"})
+    DESIGN_AGENT_LOCAL_PLANNER_ENABLED: bool = False
     DESIGN_AGENT_EXECUTION_MODE: str = "inline"
     DESIGN_AGENT_JOB_POLL_SECONDS: float = 1.0
     DESIGN_AGENT_JOB_LEASE_SECONDS: int = 300

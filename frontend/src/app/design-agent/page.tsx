@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ModalDialog from "@/components/ModalDialog";
-import FieldCorrectionDialog from "@/components/FieldCorrectionDialog";
+import FieldCorrectionDialog, { correctionFields } from "@/components/FieldCorrectionDialog";
 import FrozenDesignEvidence from "@/components/FrozenDesignEvidence";
 import DesignFindingReviews from "@/components/DesignFindingReviews";
 import DraftQualityAdvisories from "@/components/DraftQualityAdvisories";
 import DesignReviewConsent from "@/components/DesignReviewConsent";
+import QuestHandoff from "@/components/QuestHandoff";
 import { deriveReviewGate } from "@/lib/design-review-gate";
+import overview from "./overview.module.css";
 import {
   api,
   ApiRequestError,
@@ -82,7 +84,14 @@ function statusMeta(run: DesignAgentRun) {
     return { label: "Revision budget exhausted", detail: "Start a new run; this draft is preserved", tone: "bg-amber-500/12 text-[var(--warning-text)]" };
   }
   if (run.status === "failed") {
-    return { label: "Run failed", detail: "See the failed step in the trace", tone: "bg-rose-500/10 text-[var(--danger-text)]" };
+    const providerUnavailable = run.last_error?.includes("(provider_unavailable)");
+    return {
+      label: providerUnavailable ? "AI provider unavailable" : "Run failed",
+      detail: providerUnavailable
+        ? "The provider did not respond successfully. Open the workflow trace for the failed step."
+        : "See the failed step in the trace",
+      tone: "bg-rose-500/10 text-[var(--danger-text)]",
+    };
   }
   if (run.status === "queued" || run.status === "review_queued") {
     return { label: "Queued", detail: "A worker will continue this run shortly", tone: "bg-amber-500/10 text-[var(--warning-text)]" };
@@ -159,7 +168,7 @@ function PreApprovalScorecard({ scorecard, current = false, findings = [] }: { s
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="page-kicker">{current ? "Current system checks" : "Saved system checks"}</p>
-          <h3 className="mt-2 text-sm font-bold">Pre-approval quality{scorecard.unspecified_sections?.length ? " · assessed scope" : ""}</h3>
+          <h3 className="mt-2 text-sm font-bold">Pre-approval quality{scorecard.unspecified_sections?.length || scorecard.excluded_sections?.length ? " · assessed scope" : ""}</h3>
         </div>
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${scorecard.passed ? "bg-emerald-500/10 text-[var(--success-text)]" : "bg-amber-500/10 text-[var(--warning-text)]"}`}>
           {Math.round(scorecard.overall_score * 100)}%
@@ -197,7 +206,7 @@ function PreApprovalScorecard({ scorecard, current = false, findings = [] }: { s
   );
 }
 
-function ApprovalGate({ scorecard, needsRevision, status, revisionBudgetExhausted, proposalsSelected, approvalBlockedReason }: { scorecard?: DesignAgentQualityScorecard; needsRevision: boolean; status: string; revisionBudgetExhausted: boolean; proposalsSelected: boolean; approvalBlockedReason?: string | null }) {
+function ApprovalGate({ scorecard, needsRevision, status, revisionBudgetExhausted, proposalsSelected, approvalBlockedReason, sourceDocumentId }: { scorecard?: DesignAgentQualityScorecard; needsRevision: boolean; status: string; revisionBudgetExhausted: boolean; proposalsSelected: boolean; approvalBlockedReason?: string | null; sourceDocumentId?: string }) {
   const blockers = scorecard?.blockers ?? [];
   const blocked = needsRevision || (scorecard ? !scorecard.passed : false);
   if (status !== "awaiting_review") {
@@ -255,10 +264,20 @@ function ApprovalGate({ scorecard, needsRevision, status, revisionBudgetExhauste
       <div className="mt-2 flex items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-[var(--foreground)]">Approval is blocked</h3>
-          <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">{revisionBudgetExhausted ? "This draft still needs changes. Start a new run before it can become runtime intent." : "Request a revision or resolve the review items before this draft can become runtime intent."}</p>
+          <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">{revisionBudgetExhausted
+            ? "Start a new run after addressing the review findings."
+            : "Address the review findings before approving and downloading a brief."}</p>
         </div>
         <span className="shrink-0 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-[var(--warning-text)]">Review needed</span>
       </div>
+      {sourceDocumentId && Boolean(scorecard?.unsupported_sections?.length) && (
+        <p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">
+          Check the GDD for the sections missing citations. If the details are absent, upload a source revision before starting a new review.{" "}
+          <Link href={`/knowledge?document=${encodeURIComponent(sourceDocumentId)}`} className="font-semibold text-[var(--accent)] underline underline-offset-4">
+            Open the source GDD
+          </Link>
+        </p>
+      )}
       {blockers.length > 0 && (
         <ul className="mt-3 flex flex-wrap gap-2" aria-label="Approval blockers">
           {blockers.map((blocker) => <li key={blocker} className="rounded-md border border-amber-500/25 bg-[var(--surface)] px-2 py-1 text-xs font-semibold text-[var(--foreground)]">{blocker}</li>)}
@@ -297,6 +316,7 @@ export default function DesignAgentPage() {
   const [evaluation, setEvaluation] = useState<DesignAgentEvaluation | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
   const [objective, setObjective] = useState(DEFAULT_OBJECTIVE);
+  const [gameplayOnly, setGameplayOnly] = useState(false);
   const [freshDialogue, setFreshDialogue] = useState(false);
   const [deferRuntime, setDeferRuntime] = useState(false);
   const [allowUnspecifiedMemory, setAllowUnspecifiedMemory] = useState(false);
@@ -306,7 +326,10 @@ export default function DesignAgentPage() {
   const [startConsentOpen, setStartConsentOpen] = useState(false);
   const [critiqueRetryChoice, setCritiqueRetry] = useState<{ runId: string; artifactId: string; executionId: string } | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
-  const [correctionDraft, setCorrectionDraft] = useState<string | null>(null);
+  const [correctionDraft, setCorrectionDraft] = useState<{
+    artifactId: string;
+    speech?: { path: string; title: string; buttonId: string };
+  } | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [revisionSections, setRevisionSections] = useState<(typeof sections)[number]["key"][]>(["summary"]);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -398,7 +421,9 @@ export default function DesignAgentPage() {
           (document) => document.id === params.get("document") && document.chunks_count > 0,
         );
         const requestedRun = loadedRuns.find((run) => run.id === params.get("run"));
-        const selectedRun = requestedRun ?? loadedRuns[0] ?? null;
+        const selectedRun = requestedRun ?? (requestedDocument
+          ? loadedRuns.find((run) => run.document_ids.includes(requestedDocument.id))
+          : loadedRuns[0]) ?? null;
         const runDocument = loadedDocuments.find(
           (document) => document.id === selectedRun?.document_ids[0] && document.chunks_count > 0,
         );
@@ -497,7 +522,7 @@ export default function DesignAgentPage() {
       setError("Describe the design objective in at least 10 characters.");
       return;
     }
-    if (dialoguePolicy.trim() && dialoguePolicy.trim().length < 10) {
+    if (!gameplayOnly && dialoguePolicy.trim() && dialoguePolicy.trim().length < 10) {
       setError("Describe the repeat/reset policy in at least 10 characters, or leave it blank.");
       return;
     }
@@ -515,10 +540,11 @@ export default function DesignAgentPage() {
         document_ids: [selectedDocumentId],
         max_revisions: 2,
         hosted_provider_consent: true,
-        fresh_dialogue: freshDialogue,
-        defer_runtime: deferRuntime,
-        allow_unspecified_memory: allowUnspecifiedMemory,
-        dialogue_policy: dialoguePolicy.trim() || null,
+        gameplay_only: gameplayOnly,
+        fresh_dialogue: !gameplayOnly && freshDialogue,
+        defer_runtime: gameplayOnly || deferRuntime,
+        allow_unspecified_memory: !gameplayOnly && allowUnspecifiedMemory,
+        dialogue_policy: gameplayOnly ? null : dialoguePolicy.trim() || null,
       });
       replaceRun(run);
       replaceLocation(selectedDocumentId, run.id);
@@ -537,6 +563,9 @@ export default function DesignAgentPage() {
           setTrace(null);
           setSetupOpen(false);
           setActiveSection("summary");
+          if (run.current_artifact && run.current_node === "critique") {
+            setError("The draft was saved, but critique did not finish. Use Retry critique to review this version.");
+          }
         } catch {
           setError(`${runError.message} The failed run was saved, but could not be loaded. Reload this page to recover it.`);
         }
@@ -703,25 +732,111 @@ export default function DesignAgentPage() {
     </div>
   );
 
+  function openWorkflowTrace() {
+    const traceSection = document.getElementById("design-workflow-trace");
+    if (traceSection instanceof HTMLDetailsElement) traceSection.open = true;
+  }
+
   return (
     <div className="page-shell">
-      <header className="workbench-header flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
-        <div className="max-w-2xl">
+      <header className={overview.overview}>
+        <div className="min-w-0">
           <p className="page-kicker">Governed workflow</p>
-          <h1 className="display-title mt-3 text-3xl sm:text-[2rem]">Design agent</h1>
-          <p className="mt-3 max-w-xl text-sm leading-6 text-[var(--text-secondary)]">
-            Review a cited design draft, its independent critique, and the decision trail before anything becomes final.
+          <h1 className={`display-title mt-2 ${overview.title}`}>Design agent</h1>
+          <p className="mt-3 max-w-[44ch] text-base leading-6 text-[var(--text-secondary)]">
+            Turn a game design document into a cited draft. Review what the source supports before anything becomes final.
           </p>
+          <div className="mt-4 flex flex-wrap gap-2 sm:mt-5">
+            {setupOpen ? (
+              <a className="btn-primary" href="#design-agent-setup">Continue setup</a>
+            ) : activeRun && (activeRun.status === "failed" || !artifactId) ? (
+              <a className="btn-primary" href="#design-workflow-trace" onClick={openWorkflowTrace}>View workflow trace</a>
+            ) : completed ? (
+              <>
+                <button type="button" className="btn-primary" onClick={() => exportArtifact("brief")} disabled={action !== null}>
+                  {action === "brief" ? "Preparing…" : "Download technical brief"}
+                </button>
+                <a className="btn-secondary" href="#design-quest-handoff">Open approved design</a>
+              </>
+            ) : activeRun ? (
+              <a className="btn-primary" href="#design-quest-handoff">Review draft</a>
+            ) : null}
+            <button
+              type="button"
+              className={setupOpen || activeRun ? "btn-secondary" : "btn-primary"}
+              disabled={action !== null}
+              onClick={() => { if (!setupOpen) setAllowUnspecifiedMemory(false); setSetupOpen((open) => !open); }}
+              aria-expanded={setupOpen}
+              aria-controls={setupOpen ? "design-agent-setup" : undefined}
+            >
+              {setupOpen ? "Close setup" : activeRun ? "New run" : "Configure first run"}
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn-secondary self-start sm:self-auto"
-          disabled={action !== null}
-          onClick={() => { if (!setupOpen) setAllowUnspecifiedMemory(false); setSetupOpen((open) => !open); }}
-          aria-expanded={setupOpen}
-        >
-          {setupOpen ? "Close setup" : "New run"}
-        </button>
+        <section className={overview.runCard} aria-labelledby="design-agent-run-title">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h2 id="design-agent-run-title" className="display-title text-xl">Current run</h2>
+            {currentStatus && <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${currentStatus.tone}`}>{currentStatus.label}</span>}
+            {activeRun?.degraded && (
+              <span className="rounded-full border border-amber-500/25 px-2.5 py-1 text-xs font-semibold text-[var(--foreground)]">Run warning</span>
+            )}
+          </div>
+          {activeRun ? (
+            <>
+              <p className="mt-2 text-sm text-[var(--text-secondary)]">{currentStatus?.detail}</p>
+              <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                <label className="sr-only" htmlFor="run-history">Run history</label>
+                <select
+                  id="run-history"
+                  disabled={action !== null}
+                  value={activeRun.id}
+                  onChange={(event) => {
+                    const selected = runs.find((run) => run.id === event.target.value);
+                    if (selected) {
+                      setTrace(null);
+                      setEvaluation(null);
+                      setActiveRun(selected);
+                      setCritiqueRetry(null);
+                      setProposalChoices(null);
+                      const documentId = selected.document_ids[0] || selectedDocumentId;
+                      if (documentId) {
+                        setSelectedDocumentId(documentId);
+                        replaceLocation(documentId, selected.id);
+                      }
+                      setActiveSection("summary");
+                      setRejectOpen(false);
+                    }
+                  }}
+                  className="min-h-11 min-w-0 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
+                >
+                  {runs.map((run) => (
+                    <option key={run.id} value={run.id}>
+                      {formatDate(run.created_at)} · {titleCase(run.status)}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="btn-secondary" onClick={refreshRun} disabled={action !== null}>
+                  {action === "refresh" ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
+              <details key={activeRun.id} className="mt-2 border-t border-[var(--border)]">
+                <summary className="min-h-11 w-fit cursor-pointer rounded-md py-2 text-sm font-semibold leading-7 text-[var(--text-secondary)] hover:text-[var(--foreground)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                  Full objective
+                </summary>
+                <p className="max-w-prose whitespace-pre-wrap text-sm leading-6 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  {activeRun.objective}
+                </p>
+                <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">
+                  Started {formatDate(activeRun.created_at)} · {activeRun.provider_name} · Evidence revision {activeRun.retrieval_revision}
+                </p>
+              </details>
+            </>
+          ) : (
+            <p className="mt-2 max-w-[40ch] text-sm leading-6 text-[var(--text-secondary)]">
+              No runs yet. Choose an indexed GDD and set the objective to prepare your first review.
+            </p>
+          )}
+        </section>
       </header>
 
       <div className="mt-6 space-y-3" aria-live="polite">
@@ -741,7 +856,7 @@ export default function DesignAgentPage() {
       </div>
 
       {setupOpen && (
-        <section className="status-strip mt-8 overflow-hidden rounded-lg">
+        <section id="design-agent-setup" tabIndex={-1} className="status-strip mt-8 scroll-mt-24 overflow-hidden rounded-lg">
           <div className="grid lg:grid-cols-[16rem_1fr]">
             <div className="border-b border-[var(--border)] bg-[var(--card-muted)] p-6 lg:border-b-0 lg:border-r">
               <p className="page-kicker">New run</p>
@@ -778,13 +893,29 @@ export default function DesignAgentPage() {
                 <span className="text-xs font-semibold text-[var(--foreground)]">Design objective</span>
                 <textarea
                   value={objective}
+                  aria-describedby="objective-guidance"
                   onChange={(event) => setObjective(event.target.value)}
                   rows={3}
                   maxLength={2000}
                   className="mt-2 w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-3 text-sm leading-6 text-[var(--foreground)] outline-none transition placeholder:text-[var(--text-tertiary)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
                 />
               </label>
+              <p id="objective-guidance" className="text-xs leading-5 text-[var(--text-secondary)] md:col-span-2">
+                {gameplayOnly
+                  ? "Describe the obstacle, the actions the player takes and how the game detects success. Mention how to retry."
+                  : "Name the mission and speaker. Say what ends the mission and which mistakes the player can recover from. If the GDD leaves that open, ask for a proposal."}
+              </p>
               <div className="space-y-4 md:col-span-2">
+                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-[var(--foreground)] hover:text-[var(--accent)]">
+                  <input type="checkbox" checked={gameplayOnly} onChange={event => setGameplayOnly(event.target.checked)}
+                    disabled={action !== null} aria-describedby="gameplay-scope-help"
+                    className="h-5 w-5 shrink-0 accent-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)]" />
+                  Gameplay only
+                </label>
+                <p id="gameplay-scope-help" className="text-xs leading-5 text-[var(--text-secondary)]">
+                  For silent quests and puzzles. Skip NPCs, memory and dialogue. Export a design brief with runtime deferred.
+                </p>
+                {!gameplayOnly && <>
                 <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-[var(--foreground)]">
                   <input type="checkbox" checked={deferRuntime} onChange={(event) => setDeferRuntime(event.target.checked)}
                     disabled={action !== null} aria-describedby="defer-runtime-help"
@@ -833,6 +964,7 @@ export default function DesignAgentPage() {
                 <p id="dialogue-policy-help" className="text-xs leading-5 text-[var(--text-secondary)]">
                   Applied verbatim to every warning mapping through revisions. Leave blank for a reviewable AI proposal; start a new run to change a fixed policy.
                 </p>
+                </>}
               </div>
               <div className="md:col-span-2 flex flex-col gap-3 border-t border-[var(--border)] pt-5 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-xs leading-5 text-[var(--text-secondary)]">
@@ -870,121 +1002,44 @@ export default function DesignAgentPage() {
         </ModalDialog>
       )}
 
-      {!activeRun ? (
-        <section className="mt-10 flex min-h-72 flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--card)] px-6 text-center">
-          <p className="page-kicker">No runs yet</p>
-          <h2 className="mt-3 text-xl font-bold">Your first governed draft starts here.</h2>
-          <p className="mt-2 max-w-md text-sm leading-6 text-[var(--text-secondary)]">
-            Choose an indexed GDD, set the design objective, and let the workflow pause when a review decision is needed.
-          </p>
-          {!setupOpen && (
-            <button type="button" className="btn-primary mt-6" onClick={() => { setAllowUnspecifiedMemory(false); setSetupOpen(true); }}>
-              Configure first run
-            </button>
-          )}
-        </section>
-      ) : (
+      {activeRun && (
         <>
-          <section className="status-strip mt-8 overflow-hidden rounded-lg">
-            <div className="flex flex-col gap-5 p-6 lg:flex-row lg:items-start lg:justify-between">
-              <div className="min-w-0 max-w-3xl">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${currentStatus?.tone}`}>
-                    {currentStatus?.label}
-                  </span>
-                  {activeRun.degraded && (
-                    <span className="rounded-full border border-amber-500/25 px-2.5 py-1 text-xs font-semibold text-[var(--foreground)]">
-                      Local fallback
-                    </span>
-                  )}
-                  <span className="text-xs text-[var(--text-secondary)]">{currentStatus?.detail}</span>
-                </div>
-                {activeRun.defer_runtime && (
-                  <p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">
-                    Design-only review · Runtime integration deferred. Design approval does not enable runtime export or materialization.
-                  </p>
-                )}
-                {activeRun.allow_unspecified_memory && <p className="mt-3 text-xs leading-5 text-[var(--text-secondary)]">Memory scope is fixed for this run. Only empty, uncited NPC memory with a warning may remain unspecified; other checks still apply.</p>}
-                <h2 className="mt-4 text-xl font-semibold leading-7">Design review</h2>
-                <p aria-hidden="true" className="mt-2 line-clamp-2 text-sm leading-6 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                  {activeRun.objective}
-                </p>
-                <p className="mt-2 text-xs text-[var(--text-secondary)]">
-                  Started {formatDate(activeRun.created_at)} · {activeRun.provider_name} · Evidence revision {activeRun.retrieval_revision}
-                </p>
-                <details key={activeRun.id} className="mt-1">
-                  <summary className="min-h-11 w-fit cursor-pointer rounded-md py-2 text-sm font-medium leading-7 text-[var(--text-secondary)] hover:text-[var(--foreground)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
-                    Full objective
-                  </summary>
-                  <p className="max-w-prose whitespace-pre-wrap text-sm leading-6 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                    {activeRun.objective}
-                  </p>
-                </details>
-                {activeRun.degraded && (
-                  <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">
-                    This run contains degraded or mock-fallback output. It is not proof of hosted-model quality. Explicitly acknowledge this before approval; all design checks still apply.
-                  </p>
-                )}
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 lg:flex lg:justify-end">
-                <label className="sr-only" htmlFor="run-history">Run history</label>
-                <select
-                  id="run-history"
-                  disabled={action !== null}
-                  value={activeRun.id}
-                  onChange={(event) => {
-                    const selected = runs.find((run) => run.id === event.target.value);
-                    if (selected) {
-                      setTrace(null);
-                      setEvaluation(null);
-                      setActiveRun(selected);
-                      setCritiqueRetry(null);
-                      setProposalChoices(null);
-                      const documentId = selected.document_ids[0] || selectedDocumentId;
-                      if (documentId) {
-                        setSelectedDocumentId(documentId);
-                        replaceLocation(documentId, selected.id);
-                      }
-                      setActiveSection("summary");
-                      setRejectOpen(false);
-                    }
-                  }}
-                  className="min-h-11 min-w-0 max-w-64 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm text-[var(--foreground)] outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
-                >
-                  {runs.map((run) => (
-                    <option key={run.id} value={run.id}>
-                      {formatDate(run.created_at)} · {titleCase(run.status)}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={refreshRun}
-                  disabled={action !== null}
-                >
-                  {action === "refresh" ? "Refreshing…" : "Refresh"}
-                </button>
-              </div>
-            </div>
-            <ol className="grid grid-cols-3 border-t border-[var(--border)] sm:grid-cols-6" aria-label="Workflow progress">
-              {workflowStages.map((stage, index) => {
-                const reached = index <= currentStage;
-                const current = index === currentStage && !completed;
-                return (
-                  <li key={stage} className="border-r border-[var(--border)] px-3 py-3 last:border-r-0">
-                    <div className={`mb-2 h-1 rounded-full ${reached ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`} />
-                    <span className={`text-[0.6875rem] font-semibold ${current ? "text-[var(--accent)]" : reached ? "text-[var(--foreground)]" : "text-[var(--text-tertiary)]"}`}>
-                      {stage}
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
+          {(activeRun.degraded || activeRun.defer_runtime || activeRun.allow_unspecified_memory) && (
+            <ul aria-label="Run scope" className="mb-4 space-y-1 border-l-2 border-[var(--border-strong)] pl-3 text-xs leading-5 text-[var(--text-secondary)]">
+              {activeRun.degraded && <li>A provider step failed or used fallback during this run. Review the workflow trace. Approval still requires all design checks and your acknowledgement.</li>}
+              {activeRun.defer_runtime && <li>Runtime integration is deferred. Design approval does not enable runtime export or materialization.</li>}
+              {activeRun.gameplay_only && <li>Gameplay only. NPCs, memory and dialogue are outside this run.</li>}
+              {activeRun.allow_unspecified_memory && <li>Memory scope is fixed. Only empty, uncited memory with a warning may remain unspecified. Other checks still apply.</li>}
+            </ul>
+          )}
+          <ol className={overview.stages} aria-label="Workflow progress">
+            {workflowStages.map((stage, index) => {
+              const current = !completed && index === currentStage;
+              const stopped = current && (activeRun.status === "failed" || activeRun.status === "revision_limit_reached");
+              const reached = completed || index < currentStage;
+              return (
+                <li key={stage} className={overview.stage} aria-current={current ? "step" : undefined} data-stopped={stopped || undefined}>
+                  <span className={overview.number} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="text-xs font-semibold">{stage}</span>
+                  <span className="text-xs">{stopped ? "Stopped" : current ? "Current" : reached ? "Done" : "Pending"}</span>
+                </li>
+              );
+            })}
+          </ol>
 
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-            <section className="status-strip min-w-0 overflow-hidden rounded-lg">
+            <div className="min-w-0 space-y-6">
+              {activeRun.current_artifact && <QuestHandoff key={activeRun.current_artifact.id}
+                artifact={activeRun.current_artifact} status={activeRun.status} gameplayOnly={activeRun.gameplay_only}
+                corrections={reviewable && !revisionBlocked && artifactId ? {
+                  paths: new Map(correctionFields(activeRun.current_artifact.content).flatMap(field =>
+                    field.speechTrigger ? [[field.speechTrigger, field.path] as const] : [])),
+                  busy: action !== null || findingBusy,
+                  request: speech => { setError(null); setCorrectionDraft({ artifactId, speech }); },
+                } : undefined}
+                onShowDetails={() => setActiveSection("quest_hooks")}
+                onShowTrace={openWorkflowTrace} />}
+            <section id="design-blueprint-details" tabIndex={-1} className="status-strip min-w-0 scroll-mt-24 overflow-hidden rounded-lg">
               <div className="border-b border-[var(--border)] px-5 pt-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div>
@@ -1042,9 +1097,10 @@ export default function DesignAgentPage() {
                 )}
               </div>
             </section>
+            </div>
 
             <aside className="status-strip overflow-hidden rounded-lg">
-              <ApprovalGate scorecard={preApprovalScorecard} needsRevision={needsRevision} status={activeRun.status} revisionBudgetExhausted={revisionBudgetExhausted} proposalsSelected={confirmationReady} approvalBlockedReason={activeRun.approval_blocked_reason} />
+              <ApprovalGate scorecard={preApprovalScorecard} needsRevision={needsRevision} status={activeRun.status} revisionBudgetExhausted={revisionBudgetExhausted} proposalsSelected={confirmationReady} approvalBlockedReason={activeRun.approval_blocked_reason} sourceDocumentId={activeRun.document_ids[0]} />
               <DraftQualityAdvisories evaluation={activeRun.draft_evaluation} />
               {preApprovalScorecard && <PreApprovalScorecard scorecard={preApprovalScorecard} current={Boolean(systemChecks)} findings={systemChecks?.findings} />}
               {reviewable && pendingProposals.length > 0 && (
@@ -1121,14 +1177,14 @@ export default function DesignAgentPage() {
                   <div className="grid gap-2">
                     {activeRun.degraded && (
                       <div className="mb-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-4">
-                        <p id="degraded-review-warning" className="text-sm font-semibold">Degraded output requires your acknowledgement</p>
-                        <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">One or more stages used fallback or degraded output. Approving does not certify hosted generation quality.</p>
+                        <p id="degraded-review-warning" className="text-sm font-semibold">Acknowledge the run warning</p>
+                        <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">The workflow trace shows which provider steps failed or used fallback. Check the current draft and critique before approving.</p>
                         <label className="mt-3 flex cursor-pointer items-start gap-3 text-sm leading-6">
                           <input type="checkbox" className="mt-1 size-4 shrink-0 accent-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2"
                             checked={degradedAcknowledged} disabled={action !== null}
                             aria-describedby="degraded-review-warning"
                             onChange={(event) => setDegradedAcknowledgement(event.target.checked ? `${activeRun.id}:${artifactId}` : null)} />
-                          <span>I understand this draft contains degraded/mock-fallback output and explicitly accept that risk for design approval.</span>
+                          <span>I reviewed the run warning and accept it for design approval.</span>
                         </label>
                       </div>
                     )}
@@ -1147,7 +1203,7 @@ export default function DesignAgentPage() {
                     <button
                       id="request-field-correction" type="button" className="btn-secondary w-full"
                       disabled={action !== null || findingBusy || revisionBlocked}
-                      onClick={() => { setError(null); setCorrectionDraft(artifactId ?? null); }}>
+                      onClick={() => { setError(null); if (artifactId) setCorrectionDraft({ artifactId }); }}>
                       Request correction
                     </button>
                     <button
@@ -1224,10 +1280,10 @@ export default function DesignAgentPage() {
                 {completed && (
                   <div className="grid gap-2">
                     <p className="mb-2 text-sm font-semibold text-[var(--foreground)]">Approved artifact</p>
-                    {activeRun.defer_runtime && <p className="text-xs leading-5 text-[var(--text-secondary)]">Runtime deferred. Download the reviewed design brief; client integration remains blocked.</p>}
                     <button type="button" className="btn-primary w-full" onClick={() => exportArtifact("brief")} disabled={action !== null}>
-                      {action === "brief" ? "Preparing…" : "Download technical brief"}
+                      {action === "brief" ? "Preparing…" : "Download Markdown"}
                     </button>
+                    {activeRun.defer_runtime && <p className="text-xs leading-5 text-[var(--text-secondary)]">Runtime integration is deferred for this design.</p>}
                     <button type="button" className="btn-secondary w-full" onClick={() => exportArtifact("runtime")} disabled={action !== null || activeRun.defer_runtime === true}>
                       {action === "runtime" ? "Preparing…" : "Download runtime JSON"}
                     </button>
@@ -1280,13 +1336,14 @@ export default function DesignAgentPage() {
             </section>
           )}
 
-          {reviewable && !revisionBlocked && correctionDraft === artifactId && artifactId && activeRun.current_artifact && (
+          {reviewable && !revisionBlocked && correctionDraft && correctionDraft.artifactId === artifactId && artifactId && activeRun.current_artifact && (
             <FieldCorrectionDialog key={`${activeRun.id}:${artifactId}`} artifactId={artifactId}
+              speech={correctionDraft.speech}
               content={activeRun.current_artifact.content} busy={action !== null} error={error}
               onClose={() => setCorrectionDraft(null)}
               onSubmit={(reason, paths, selectedArtifactId) => submitReview("request_correction", { reason, paths, artifactId: selectedArtifactId })} />
           )}
-          <details key={activeRun.id} open={activeRun.status === "failed"} className="mt-6 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]">
+          <details id="design-workflow-trace" key={activeRun.id} tabIndex={-1} open={activeRun.status === "failed"} className="mt-6 scroll-mt-24 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]">
               <span>
                 <span className="text-sm font-bold">Workflow trace</span>

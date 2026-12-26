@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "Local-first AI game builder for GDD analysis, grounded blueprints, and runtime integration.",
   icons: {
     icon: "/brand/gamemind-icon.svg",
-    apple: "/brand/gamemind-icon.svg",
+    apple: "/brand/gamemind-touch.png",
   },
 };
 

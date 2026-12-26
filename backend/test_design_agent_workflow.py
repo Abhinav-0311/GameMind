@@ -366,6 +366,115 @@ def start_run(service: DesignAgentService, document_id: uuid.UUID, game_project_
     return response.json()
 
 
+@pytest.mark.parametrize("enabled,provider_name,source_count,mode", [
+    (True, "gemini", 1, "inline"), (True, "gemini", 1, "queued"),
+    (False, "gemini", 1, "inline"), (True, "nvidia", 1, "inline"), (True, "gemini", 2, "inline"),
+])
+def test_single_gdd_local_planning_is_opt_in_without_changing_hosted_generation(
+    db_session, monkeypatch, enabled, provider_name, source_count, mode,
+):
+    import copy
+    from types import SimpleNamespace
+
+    from app.design_agent.llm_provider import NvidiaProviderError
+    from app.design_agent.provider import ProviderResult
+    from test_design_contract_v2 import governed_artifact
+
+    project = f"local_plan_{uuid.uuid4().hex[:8]}"
+    sources = [create_source(db_session, project) for _ in range(source_count)]
+    gdd_ids = [str(doc.id) for doc, _ in sources]
+    local = enabled and provider_name == "gemini" and source_count == 1
+    if local:
+        chunks = sources[0][1]
+        db_session.delete(chunks.pop())
+        chunks[0].content = "## Main characters\n\nMira is the player's scout mentor and offers precise advice before each mission."
+        db_session.commit()
+    fixture = governed_artifact()
+    chunk_id = str(sources[0][1][0].id)
+    for section in fixture.values():
+        section["citations"] = [chunk_id]
+        for key in ("npcs", "quests"):
+            for record in section["content"].get(key, []):
+                record["source_chunk_ids"] = [chunk_id]
+    calls = []
+
+    class Provider(MockDesignAgentProvider):
+        name = provider_name
+        llm_provider = SimpleNamespace(preflight=lambda: calls.append("preflight"))
+
+        def configuration(self):
+            return {**super().configuration(), "design_contract_version": 2}
+
+        def plan(self, objective, document_ids):
+            calls.append("plan")
+            if local:
+                raise NvidiaProviderError("Hosted planning must not run", code="provider_unavailable")
+            return super().plan(objective, document_ids)
+
+        def generate(self, plan, evidence):
+            calls.append("generate")
+            assert plan["objective"] == objective
+            return ProviderResult(copy.deepcopy(fixture), "writer-fixture", provider_name=self.name)
+
+        def critique(self, artifact, evidence, *, review_request=None):
+            calls.append("critique")
+            return ProviderResult({"verdict": "ready_for_review", "summary": "Offline fixture.", "findings": []},
+                                  "critic-fixture", provider_name=self.name)
+
+    from app.design_agent.jobs import DesignAgentJobService
+
+    monkeypatch.setattr(settings, "DESIGN_AGENT_LOCAL_PLANNER_ENABLED", enabled)
+    monkeypatch.setattr(settings, "DESIGN_AGENT_EXECUTION_MODE", mode)
+    objective = "Create a cited Frostpeak quest draft with NPC dialogue."
+
+    class TestRAG(CountingRAG):
+        def query_lore_sections(self, *args, **kwargs):
+            results = super().query_lore_sections(*args, **kwargs)
+            if local:
+                results[0]["matched_sections"].remove("npc_archetypes")
+            return results
+
+    rag = TestRAG([c for _, chunks in sources for c in chunks])
+    service = make_service(db_session, rag, Provider())
+    app.dependency_overrides[get_design_agent_service] = lambda: service
+    headers = {"X-Game-Project-ID": project}
+    payload = {"objective": objective, "document_ids": gdd_ids}
+    try:
+        assert client.post("/api/v1/design-agent/runs", headers=headers, json=payload).status_code == 409
+        assert calls == []
+        response = client.post("/api/v1/design-agent/runs", headers=headers, json={**payload, "hosted_provider_consent": True})
+        assert response.status_code == 201, response.text
+        run = response.json()
+        if mode == "queued":
+            assert run["status"] == "queued"
+            # A later worker setting must not replace the route frozen at creation.
+            monkeypatch.setattr(settings, "DESIGN_AGENT_LOCAL_PLANNER_ENABLED", False)
+            jobs = DesignAgentJobService(service.workflow.session_factory, workflow_factory=lambda _: service.workflow)
+            assert jobs.process_one(worker_id="local-planner-test")
+            db_session.expire_all()
+            run = client.get(f"/api/v1/design-agent/runs/{run['id']}", headers=headers).json()
+        assert run["status"] == "awaiting_review" and not run["degraded"]
+        assert calls == ((["preflight"] if provider_name == "gemini" else [])
+                         + ([] if local else ["plan"]) + ["generate", "critique"])
+        trace = client.get(f"/api/v1/design-agent/runs/{run['id']}/trace", headers=headers).json()["items"]
+        if local:
+            assert trace[0]["provider_name"] == "local_planner"
+            assert trace[0]["details"]["request_attempts"] == 0
+            assert trace[0]["details"]["section_query_source"] == "local"
+            assert next(node for node in trace if node["node_name"] == "retrieve_evidence")["details"]["heading_routes_added"] == 1
+        assert [(node["node_name"], node["provider_name"]) for node in trace if node["node_name"] in
+                {"generate_blueprint", "critique"}] == [("generate_blueprint", provider_name), ("critique", provider_name)]
+        db_session.expire_all()
+        saved = db_session.get(DesignAgentRun, uuid.UUID(run["id"]))
+        assert saved.model_config.get("local_planner", False) is local
+        if local:
+            snapshot = db_session.query(DesignAgentEvidenceSnapshot).filter_by(run_id=saved.id).one()
+            assert "npc_archetypes" in snapshot.items[0]["matched_sections"]
+        assert rag.calls == 1
+    finally:
+        app.dependency_overrides.pop(get_design_agent_service, None)
+
+
 @pytest.mark.parametrize("initialization_failure", [False, True])
 def test_failed_start_returns_saved_scoped_run_without_restarting(db_session, monkeypatch, initialization_failure):
     from app.design_agent.llm_provider import NvidiaProviderError

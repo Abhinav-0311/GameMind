@@ -1,0 +1,93 @@
+.overview {
+  display: grid;
+  align-items: center;
+  gap: 1.25rem;
+  margin-bottom: 1.5rem;
+  padding-block: 0.5rem;
+}
+
+.title {
+  font-size: clamp(2.375rem, 4.2vw, 3.75rem);
+  line-height: 1.06;
+}
+
+.runCard,
+.stage {
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+}
+
+.runCard {
+  padding: 1rem;
+  border-radius: 1.25rem;
+  box-shadow: 0 4px 0 var(--border-strong);
+}
+
+.stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.stage {
+  display: grid;
+  gap: 0.125rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.75rem;
+  border-color: var(--border);
+}
+
+.number {
+  font-family: var(--font-serif-display);
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage[aria-current="step"] {
+  border-color: var(--on-accent);
+  background: var(--accent-highlight);
+  color: var(--on-accent);
+  box-shadow: 0 2px 0 var(--border-strong);
+}
+
+.stage[data-stopped="true"] {
+  border-color: var(--border-strong);
+  background: var(--card-muted);
+  color: var(--warning-text);
+}
+
+@media (max-width: 39.99rem) {
+  .stage {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.375rem;
+    padding: 0.5rem;
+  }
+
+  .number {
+    grid-row: span 2;
+    align-self: center;
+    font-size: 1rem;
+  }
+}
+
+@media (min-width: 40rem) {
+  .runCard {
+    padding: 1.25rem;
+  }
+
+  .stages {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+}
+
+@media (min-width: 64rem) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr) minmax(20rem, 0.9fr);
+    gap: clamp(2rem, 4vw, 4rem);
+    padding-block: 0.75rem;
+  }
+}

@@ -383,6 +383,29 @@ def test_normalized_typed_draft_needs_proposal_confirmation_and_remains_idempote
     assert validate_generated_blueprint(rebuilt, evidence) == rebuilt
 
 
+def test_generated_checks_respect_an_event_that_requires_both_other_objectives():
+    from app.design_agent.grounding import _add_integration_steps
+
+    content = BlueprintContent.model_validate(typed_artifact()).model_dump()
+    quest = content["quest_hooks"]["content"]["quests"][0]
+    contract = quest["state_contract"]
+    contract["objectives"].insert(0, {"objective": "Ring the bell", "flag": "bell_rung", "event": "bell_sound"})
+    contract["completion"]["required_flags"].append("bell_rung")
+    contract["event_actions"] = {"bell_sound": "Pull the lever after both tasks are complete to sound the bell"}
+    _add_integration_steps(content, design_contract_version=2)
+
+    notes = quest["implementation_notes"]
+    assert any("attempt 'Ring the bell' early" in note and "do not emit bell_sound" in note for note in notes)
+    assert any("bell_rung=false, guards_cleared=true, flag_raised=true" in note and
+               "Expect: completed" in note for note in notes)
+    assert not any("until its proposed event (bell_sound) occurs" in note for note in notes)
+    for note in (note for note in notes if "perform remaining objectives" in note):
+        assert note.split("perform remaining objectives", 1)[1].endswith(
+            "(event: bell_sound)). Expect: completed; bell_rung=true, guards_cleared=true, flag_raised=true."
+            " Interact after each step and compare dialogue with its declared situation and repeat policy."
+        )
+
+
 def test_declared_failure_states_cannot_have_an_empty_typed_failure_contract():
     content = typed_artifact()
     content["quest_hooks"]["content"]["quests"][0]["state_contract"]["failure"] = None

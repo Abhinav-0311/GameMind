@@ -153,15 +153,16 @@ class DialogueEligibility(BaseModel):
             "progress": {"enum": progress},
         }, "required": ["stage", "quest_id", "lifecycle", "progress"]} for stages, lifecycle, progress in (
             (["greeting", "other"], None, ["any"]),
+            (["offer"], "not_started", ["any"]),
             (["greeting", "other", "progress"], "active", ["incomplete"]),
             (["greeting", "other"], "active", ["any"]),
             (["greeting", "other"], "failed", ["incomplete", "any"]),
             (["greeting", "other", "completion"], "completed", ["complete"]),
         )],
     })
-    stage: Literal["greeting", "progress", "completion", "other"]
+    stage: Literal["offer", "greeting", "progress", "completion", "other"]
     quest_id: str | None
-    lifecycle: Literal["active", "failed", "completed"] | None
+    lifecycle: Literal["not_started", "active", "failed", "completed"] | None
     progress: Literal["incomplete", "complete", "any"]
 
     @model_validator(mode="after")
@@ -173,6 +174,11 @@ class DialogueEligibility(BaseModel):
               or (self.lifecycle == "completed" and self.progress != "complete")
               or (self.lifecycle != "completed" and self.progress == "complete")):
             raise ValueError("Dialogue eligibility declares an inconsistent quest state.")
+        if self.stage == "offer":
+            if self.quest_id is None or (self.lifecycle, self.progress) != ("not_started", "any"):
+                raise ValueError("Quest offers require a linked quest before acceptance.")
+        elif self.lifecycle == "not_started":
+            raise ValueError("Before-acceptance eligibility requires an offer.")
         if self.stage == "progress" and (self.lifecycle, self.progress) != ("active", "incomplete"):
             raise ValueError("Progress dialogue requires an active, incomplete attempt.")
         if self.stage == "completion" and (self.lifecycle, self.progress) != ("completed", "complete"):
@@ -661,7 +667,7 @@ def _cited_section_schema(schema: dict, model: type[BaseModel]) -> None:
 
 
 def grounded_response_model(contract: type[BaseModel], evidence: list[dict], *,
-                            defer_runtime: bool = False) -> type[BaseModel]:
+                            defer_runtime: bool = False, gameplay_only: bool = False) -> type[BaseModel]:
     """Constrain new hosted output, never normalize citations in saved drafts."""
     if not evidence:
         return contract  # Existing no-evidence checks still block approval.
@@ -670,6 +676,8 @@ def grounded_response_model(contract: type[BaseModel], evidence: list[dict], *,
         section_type = field.annotation
         ids = tuple(dict.fromkeys(str(item["chunk_id"]) for item in evidence
                                   if section in (item.get("matched_sections") or [])))
+        if gameplay_only and section in {"npc_archetypes", "npc_memory_design"}:
+            ids = ()
         citation_type = list[Literal[ids]] if ids else list[str]
         overrides = {"content": (section_type.model_fields["content"].annotation, ...),
                      "citations": (citation_type, Field(..., **({} if ids else {"max_length": 0})))}
@@ -692,6 +700,10 @@ def grounded_response_model(contract: type[BaseModel], evidence: list[dict], *,
             content = create_model("Grounded" + content_type.__name__, __base__=content_type,
                                    **{records_key: records})
             overrides["content"] = (content, ...)
+        if gameplay_only and section == "npc_memory_design":
+            empty_memory = create_model("ExcludedMemory", __config__=ConfigDict(extra="forbid"),
+                                        rules=(list[str], Field(max_length=0)))
+            overrides["content"] = (empty_memory, ...)
         if section == "unity_runtime_preview" and defer_runtime:
             empty_content = create_model("DeferredRuntimeContent", __config__=ConfigDict(extra="forbid"))
             overrides.update(content=(empty_content, Field(default_factory=empty_content)),
@@ -957,12 +969,14 @@ class DesignAgentState(TypedDict, total=False):
     max_revisions: int
     revision_count: int
     plan: dict[str, Any]
+    local_planner: bool
     evidence_snapshot_id: str
     evidence_items: list[dict[str, Any]]
     resolved_decisions: list[dict[str, Any]]
     fresh_dialogue: bool
     dialogue_policy: str | None
     defer_runtime: bool
+    gameplay_only: bool
     allow_unspecified_memory: bool
     design_contract_version: int
     current_artifact_id: str

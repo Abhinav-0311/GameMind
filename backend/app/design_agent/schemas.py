@@ -13,11 +13,15 @@ class DesignAgentRunCreate(BaseModel):
     hosted_provider_consent: bool = False
     fresh_dialogue: bool = False
     defer_runtime: StrictBool = False
+    gameplay_only: StrictBool = False
     allow_unspecified_memory: StrictBool = False
     dialogue_policy: str | None = Field(default=None, min_length=10, max_length=240)
 
     @model_validator(mode="after")
     def require_nonblank_dialogue_policy(self):
+        if self.gameplay_only and (not self.defer_runtime or self.fresh_dialogue
+                                   or self.dialogue_policy is not None or self.allow_unspecified_memory):
+            raise ValueError("Gameplay only requires deferred runtime and no NPC or dialogue options.")
         if self.dialogue_policy is not None:
             self.dialogue_policy = self.dialogue_policy.strip()
             if len(self.dialogue_policy) < 10:
@@ -160,7 +164,7 @@ class DesignAgentEvidenceResponse(BaseModel):
 class DraftQualityAdvisory(BaseModel):
     id: str
     check: Literal["quest_label_mismatch", "objective_text_copied_as_dialogue", "warning_in_rules",
-                   "empty_quest_dialogue", "quest_label_in_assumptions", "runtime_value_without_support"]
+                   "empty_quest_dialogue", "quest_label_in_assumptions", "runtime_value_without_support", "quest_dialogue_narration"]
     severity: Literal["low", "medium"]
     paths: list[str]
     message: str
@@ -184,6 +188,7 @@ class DesignAgentRunResponse(BaseModel):
     draft_evaluation: DraftQualityEvaluation | None = None
     has_evaluation: bool = False
     defer_runtime: bool = False
+    gameplay_only: bool = False
     allow_unspecified_memory: bool = False
     retrieval_revision: int
     revision_count: int

@@ -38,7 +38,8 @@ def save_draft_quality_evaluation(
     from app.design_agent.schemas import DraftQualityEvaluation
 
     evaluation = DraftQualityEvaluation(artifact_id=artifact.id, advisories=assess_draft_advisories(
-        artifact.content, evidence=evidence, resolved_decisions=(run.model_config or {}).get("resolved_decisions")))
+        artifact.content, evidence=evidence, gameplay_only=(run.model_config or {}).get("gameplay_only") is True,
+        resolved_decisions=(run.model_config or {}).get("resolved_decisions")))
     run.model_config = {**(run.model_config or {}), "draft_quality_evaluation": evaluation.model_dump(mode="json")}
 
 

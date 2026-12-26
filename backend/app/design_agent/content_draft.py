@@ -28,14 +28,14 @@ def _dialogue_schema(schema: dict) -> None:
          "required": schema["required"], "additionalProperties": False}
         for stages, index in (
             (["greeting", "other"], {"type": "null"}),
-            (["greeting", "progress", "completion", "failed", "other"], {"type": "integer", "enum": [0, 1]}),
+            (["offer", "greeting", "progress", "completion", "failed", "other"], {"type": "integer", "enum": [0, 1]}),
         )
     ]
 
 
 class DraftDialogue(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, json_schema_extra=_dialogue_schema)
-    stage: Literal["greeting", "progress", "completion", "failed", "other"]
+    stage: Literal["offer", "greeting", "progress", "completion", "failed", "other"]
     quest_index: int | None = Field(ge=0, le=1, strict=True)
     situation: str = Field(min_length=1, max_length=500)
     text: str = Field(min_length=1, max_length=1000)
@@ -53,6 +53,31 @@ class DraftNPCContent(BaseModel):
 
 class DraftNPCSection(BlueprintSection):
     content: DraftNPCContent
+
+
+class SourceDialogue(DraftDialogue):
+    """Gemini selects a frozen quest reference. The server owns array positions."""
+    model_config = ConfigDict(json_schema_extra=None)
+    quest_ref: str | None = Field(exclude=True)
+    quest_index: SkipJsonSchema[int | None] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_position(cls, value):
+        if isinstance(value, dict) and "quest_index" in value:
+            raise ValueError("Use quest_ref for source-linked dialogue.")
+        return value
+
+
+def source_linked_draft(refs: tuple[str, ...]) -> type[BaseModel]:
+    line = create_model("SourceLinkedDialogue", __base__=SourceDialogue,
+                        quest_ref=(Literal[refs] | None, Field(exclude=True)))
+    npc = create_model("SourceLinkedNPC", __base__=DraftNPC,
+                       dialogue_triggers=(list[line], Field(min_length=1, max_length=3)))
+    content = create_model("SourceLinkedNPCs", __base__=DraftNPCContent,
+                           npcs=(list[npc], Field(max_length=2)))
+    section = create_model("SourceLinkedNPCSection", __base__=DraftNPCSection, content=(content, ...))
+    return create_model("SourceLinkedDraft", __base__=ContentBlueprintDraft, npc_archetypes=(section, ...))
 
 
 class DraftQuest(QuestDesignCandidate):
@@ -124,10 +149,15 @@ class ContentBlueprintDraft(GovernedBlueprintContent):
     @model_validator(mode="after")
     def dialogue_quest_references(self):
         quests = self.quest_hooks.content.quests
+        positions = {q.source_quest_ref: i for i, q in enumerate(quests) if hasattr(q, "source_quest_ref")}
         for npc in self.npc_archetypes.content.npcs:
             for line in npc.dialogue_triggers:
+                if isinstance(line, SourceDialogue) and line.quest_ref is not None:
+                    if line.quest_ref not in positions:
+                        raise ValueError("Dialogue references a source quest absent from this draft.")
+                    line.quest_index = positions[line.quest_ref]
                 if line.quest_index is None:
-                    if line.stage in {"progress", "completion", "failed"}:
+                    if line.stage in {"offer", "progress", "completion", "failed"}:
                         raise ValueError("Quest dialogue needs an existing quest_index.")
                 elif line.quest_index >= len(quests):
                     raise ValueError("Dialogue quest_index does not identify a returned quest.")
@@ -164,13 +194,18 @@ class ContentFieldRevision(ContentBlueprintRevision):
     changes: list[ContentFieldChange] = Field(min_length=1, max_length=32)
 
 
+def content_revision_paths(projected: dict) -> list[str]:
+    paths = [path for path in artifact_content_paths(projected)
+             if path.rsplit("/", 1)[-1] not in {"id", "trigger"}]
+    paths.extend(f"/{section}/{field}" for section in projected for field in ("citations", "confidence", "warnings"))
+    return paths
+
+
 def content_field_revision_model(targets: list[str], artifact: dict, *, target_paths: list[str] | None = None) -> type[BaseModel]:
     if not targets or any(target not in ContentBlueprintDraft.model_fields for target in targets):
         raise ValueError("Select valid content revision sections.")
     projected = project_content_revision(artifact, targets)
-    paths = [path for path in artifact_content_paths(projected)
-             if path.rsplit("/", 1)[-1] not in {"id", "trigger"}]
-    paths.extend(f"/{section}/{field}" for section in targets for field in ("citations", "confidence", "warnings"))
+    paths = content_revision_paths(projected)
     if target_paths is not None:
         from app.design_agent.field_corrections import validate_target_paths
         paths = validate_target_paths(target_paths, artifact)
@@ -315,9 +350,132 @@ def _unused_key(stem: str, used: set[str]) -> str:
     return key
 
 
-def assemble_content_draft(content: dict) -> dict:
-    """Derive mechanical keys only; never fill missing facts, citations or actions."""
+_COLLECTION_ACTIONS = {"mine": "mined", "extract": "extracted", "collect": "collected",
+                       "gather": "gathered", "recover": "recovered", "harvest": "harvested"}
+_REQUIREMENT_QUALIFIER = re.compile(
+    r"\b(?:and|or|then|before|after|without|within|while|using|until|only|each|per|unless|exactly|least|most|by|at|not|never|except|no|if|when|once)\b", re.I,
+)
+
+
+def _preserve_collection_minimum(quest: dict) -> None:
+    objective = quest["objective"]
+    # A single, unqualified collection total; exact, timed and compound requirements stay in review.
+    match = re.fullmatch(r"([a-z]+) (?:at least )?([1-9][0-9]*) ([a-z][a-z -]*)\.?", objective, re.I)
+    if not match or match[1].lower() not in _COLLECTION_ACTIONS:
+        return
+    verb, count, target = match.groups()
+    if target.lower().startswith("from ") or _REQUIREMENT_QUALIFIER.search(target):
+        return
+    short = re.split(r" from ", target, maxsplit=1, flags=re.I)[0]
+
+    def comparison(value: str) -> str:
+        return " ".join(re.sub(r"\bthe\b", "", value.lower().rstrip(".")).split())
+
+    verbs = {verb, "Collect", "Gather"} | ({"Mine", "Extract"} if verb.lower() in {"mine", "extract"} else set())
+    allowed = {comparison(f"{action} {quantity}{target}") for action in verbs
+               for quantity in ("", f"{count} ", f"exactly {count} ", f"at least {count} ")}
+    item = quest["objectives"][0]
+    # At least one field must carry the cited location when the source specifies one.
+    material = re.sub(r"^chunks? of ", "", short, flags=re.I)
+    full_material = re.sub(r"^chunks? of ", "", target, flags=re.I)
+    objectives = allowed | {comparison(f"{verb} {material}")} | {comparison(f"{action} {full_material}") for action in verbs}
+    actions = allowed | {comparison(f"Gather a total of {count} {target}")}
+    if comparison(item["objective"]) == comparison(objective):
+        actions.update(comparison(f"{action} {count} {short}") for action in verbs)
+    if comparison(item["objective"]) not in objectives or comparison(item["completion_action"]) not in actions:
+        return
+    action = f"Complete when the player has {_COLLECTION_ACTIONS[verb.lower()]} at least {count} {target}."
+    if len(action) <= 1000:
+        item.update(objective=objective, completion_action=action)
+
+
+def _split_independent_objectives(quest: dict) -> None:
+    # A generic pair requires explicit order independence. Keep the already supported clear/raise construction.
+    match = re.fullmatch(r"([^.]+)\. Players must ([a-z -]+?) and ([a-z -]+) in either order\.?",
+                         quest["objective"], re.I) or re.fullmatch(
+        r"(Reclaim (?:the )?[\w-]+(?: [\w-]+)? border post)\. Players must "
+        r"(clear (?:the )?guards) and (raise (?:the )?(?:[\w-]+ )?flag)\.?",
+        quest["objective"], re.I,
+    )
+    if not match:
+        return
+    goal, first, second = match.groups()
+    if first.casefold() == second.casefold() or any(_REQUIREMENT_QUALIFIER.search(action) for action in (first, second)):
+        return
+
+    def comparison(value: str) -> str:
+        return " ".join(value.rstrip(".").casefold().split())
+
+    pair = comparison(f"{first} and {second}")
+    item = quest["objectives"][0]
+    if comparison(item["objective"]) not in {comparison(goal), pair} or comparison(item["completion_action"]) != pair:
+        return
+    actions = [action[0].upper() + action[1:] for action in (first, second)]
+    quest["objectives"] = [{"objective": action, "completion_action": action} for action in actions]
+
+
+def confirmation_only_restart(plan: dict, evidence: list[dict]) -> bool:
+    """Recognize one scoped reviewer instruction; abstain if the source or reviewer adds reset rules."""
+    reset_terms = re.compile(r"\b(?:restart|reset|retry)\w*\b", re.I)
+    if any(reset_terms.search(item.get("content") or "") for item in evidence):
+        return False
+
+    def clauses(value: str) -> set[str]:
+        return {line.strip().lower().removeprefix("human design direction (not source fact): ")
+                for line in re.split(r"[.!?;\n]+", value) if reset_terms.search(line)}
+
+    instructions = clauses(plan.get("objective") or "")
+    directives = {line for line in instructions if re.fullmatch(
+        r"(?:propose|require|add) (?:one |a )?(?:explicit )?player-confirmed restart for (?:each|every) quest", line)}
+    compatible = {"restart only that quest, clearing its own objectives and progress/completion speech history",
+                  "never reset greetings on a quest restart",
+                  "reset stage speech only on explicit player-confirmed restart"}
+    return bool(directives) and not ((instructions | clauses(plan.get("dialogue_policy") or "")) - directives - compatible)
+
+
+def _single_quest_situation(situation: str, stage: str, quests: list[dict], index: int) -> str:
+    if len(quests) != 2 or stage not in {"progress", "completion"}:
+        return situation
+    pattern = r"Incomplete (.+) objectives" if stage == "progress" else r"(.+) completed"
+    match = re.fullmatch(pattern, situation, re.I)
+    if not match:
+        return situation
+    subjects = re.split(r" (?:and|or) ", match[1].lower())
+    if len(subjects) != 2:
+        return situation
+    links = []
+    for subject in subjects:
+        # Match literal titles or unambiguous title spans, including "mining sky-iron".
+        phrase = re.sub(r"^\w+ing\s+", "", subject)
+        found = [i for i, quest in enumerate(quests) if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", quest["title"].lower())]
+        if len(found) != 1:
+            return situation
+        links.extend(found)
+    prefix = "In progress" if stage == "progress" else "Completed"
+    label = f"{prefix}: {quests[index]['title']}"
+    return label if len(set(links)) == 2 and len(label) <= 500 else situation
+
+
+def assemble_content_draft(content: dict, *, source_quests: list[dict] | None = None,
+                           preserve_quest_log: bool = False, confirmed_restart: bool = False) -> dict:
+    """Derive draft state from model selections and unambiguous cited objectives."""
     draft = ContentBlueprintDraft.model_validate(content).model_dump()
+    if source_quests:
+        for quest in draft["quest_hooks"]["content"]["quests"]:
+            if not any(
+                fact["objective"] == quest["objective"]
+                and set(quest["source_chunk_ids"]).intersection(fact["source_chunk_ids"])
+                for fact in source_quests
+            ):
+                continue
+            restart = quest["restart_action"]
+            # Remove the observed UI invention only; never reinterpret a reset condition.
+            if confirmed_restart or (not preserve_quest_log and restart
+                                     and restart.casefold().rstrip(".") == "player confirms restart via quest log prompt"):
+                quest["restart_action"] = "Player confirms restart."
+            if len(quest["objectives"]) == 1:
+                _preserve_collection_minimum(quest)
+                _split_independent_objectives(quest)
     _assemble_records(draft)
     return GeneratedGovernedBlueprintContent.model_validate(draft).model_dump()
 
@@ -415,11 +573,15 @@ def _assemble_records(draft: dict, previous: dict | None = None) -> None:
             trigger = trigger or _unused_key(f"npc_{npc_index}_{stage}_{number}", used_triggers)
             seen_triggers.add(trigger)
             lifecycle = (None if quest_index is None else "completed" if stage == "completion"
-                         else "failed" if stage == "failed" else "active")
-            progress = ("any" if quest_index is None or stage == "other" else
+                         else "failed" if stage == "failed"
+                         else "not_started" if stage == "offer" else "active")
+            progress = ("any" if quest_index is None or stage in {"offer", "other"} else
                         "complete" if stage == "completion" else "incomplete")
+            situation = line["situation"]
+            if previous is None and quest_index is not None:
+                situation = _single_quest_situation(situation, stage, quests, quest_index)
             mappings.append({"trigger": trigger,
-                **{key: line[key] for key in ("situation", "text", "repeat_policy")},
+                "situation": situation, "text": line["text"], "repeat_policy": line["repeat_policy"],
                 "eligibility": {"stage": "other" if stage == "failed" else stage,
                     "quest_id": quests[quest_index]["id"] if quest_index is not None else None,
                     "lifecycle": lifecycle, "progress": progress}})

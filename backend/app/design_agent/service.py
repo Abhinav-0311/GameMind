@@ -120,6 +120,7 @@ class DesignAgentService:
                               if reviewed_artifact and str(reviewed_artifact.id) ==
                               (run.model_config or {}).get("draft_quality_evaluation", {}).get("artifact_id") else None),
             defer_runtime=(run.model_config or {}).get("defer_runtime") is True,
+            gameplay_only=(run.model_config or {}).get("gameplay_only") is True,
             allow_unspecified_memory=(run.model_config or {}).get("allow_unspecified_memory") is True,
             retrieval_revision=run.retrieval_revision,
             revision_count=run.revision_count,
@@ -189,6 +190,13 @@ class DesignAgentService:
             except NvidiaProviderError as error:
                 raise HTTPException(status_code=503 if error.code == "budget_unavailable" else 429,
                     detail={"code": error.code, "message": str(error)}) from None
+        provider_config = provider.configuration()
+        local_planner = (
+            settings.DESIGN_AGENT_LOCAL_PLANNER_ENABLED and provider.name == "gemini"
+            and provider_config.get("design_contract_version") == 2
+            and len(documents) == 1 and documents[0].source_kind == "gdd"
+            and documents[0].title.lower().endswith((".md", ".txt", ".pdf"))
+        )
         run = DesignAgentRun(
             game_project_id=game_project_id,
             created_by_user_id=current_user.id if current_user else None,
@@ -197,13 +205,15 @@ class DesignAgentService:
             provider_name=provider.name,
             model_config={
                 "phase": "phase_8",
-                **provider.configuration(),
+                **provider_config,
+                **({"local_planner": True} if local_planner else {}),
                 "hosted_provider_consent": provider.name in {"nvidia", "gemini"},
                 "consented_document_ids": document_id_values if provider.name in {"nvidia", "gemini"} else [],
                 "degraded": False,
                 "fresh_dialogue": payload.fresh_dialogue,
                 "dialogue_policy": payload.dialogue_policy,
                 "defer_runtime": payload.defer_runtime,
+                **({"gameplay_only": True} if payload.gameplay_only else {}),
                 "allow_unspecified_memory": payload.allow_unspecified_memory,
             },
             max_revisions=payload.max_revisions,
@@ -462,10 +472,18 @@ class DesignAgentService:
                 resume_decision,
             )
         except Exception as error:
-            raise HTTPException(
-                status_code=self._failure_status(db, self._get_run(db, run_id, game_project_id), 500),
-                detail="The design-agent workflow could not resume. Inspect the run trace for details.",
-            ) from error
+            # The workflow persists its outcome in a different session.
+            db.expire_all()
+            failed_run = self._get_run(db, run_id, game_project_id)
+            failure_status = self._failure_status(db, failed_run, 500)
+            detail = "The design-agent workflow could not resume. Inspect the run trace for details."
+            if (failed_run.status == "failed" and failed_run.current_node == "critique"
+                    and resume_decision.correction_request_id):
+                correction = db.get(DesignAgentNodeExecution, resume_decision.correction_request_id)
+                if correction and correction.status == "completed" and (correction.details or {}).get("outcome") == "saved":
+                    detail = ("The correction was saved, but its follow-up critique failed. "
+                              "Refresh the run and retry critique only; do not resubmit the correction.")
+            raise HTTPException(status_code=failure_status, detail=detail) from error
         db.expire_all()
         if isinstance(resumed, dict) and resumed.get("finalization_failed"):
             run = self._get_run(db, run_id, game_project_id)
@@ -555,6 +573,7 @@ class DesignAgentService:
         return (
             BlueprintBriefService().build(db, blueprint, game_project_id, frozen_context={
                 "content": artifact.content, "evidence": snapshot.items or [],
+                "gameplay_only": (run.model_config or {}).get("gameplay_only") is True,
                 "decisions": (run.model_config or {}).get("resolved_decisions", []),
                 "run_id": str(run.id), "artifact_id": str(artifact.id),
                 "artifact_version": artifact.version, "snapshot_id": str(snapshot.id),

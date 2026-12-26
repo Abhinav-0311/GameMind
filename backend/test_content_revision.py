@@ -133,6 +133,44 @@ def test_revision_rejects_server_owned_fields_in_direct_and_collection_replaceme
         content_field_revision_model(targets, original, target_paths=[direct_path])
 
 
+def test_source_quest_revision_keeps_anchor_and_allows_frozen_note_citation(monkeypatch):
+    import httpx
+    from app.design_agent.llm_provider import NvidiaProvider, NvidiaStructuredOutputError
+    from test_design_agent_llm_provider import _completion
+
+    original = source()
+    quest = original["quest_hooks"]["content"]["quests"][0]
+    anchor = quest["source_chunk_ids"][0]
+    supplemental = "033563a2-142c-4160-841f-229365a3dbd4"
+    evidence = [
+        {"chunk_id": anchor, "content": "Clear the guards and raise the flag.", "matched_sections": ["quest_hooks"]},
+        {"chunk_id": supplemental, "content": "The default interaction key is undecided.", "matched_sections": ["quest_hooks"]},
+    ]
+    citations = [anchor, supplemental]
+
+    def respond(_):
+        return _completion(json.dumps({"changes": [
+            {"artifact_path": "/quest_hooks/content/quests/0/source_chunk_ids", "replacement": citations},
+            {"artifact_path": "/quest_hooks/citations", "replacement": citations},
+            {"artifact_path": "/quest_hooks/content/quests/0/implementation_notes", "replacement": [
+                "Open decision: choose the default interaction key.",
+            ]},
+        ]}))
+
+    transport = NvidiaProvider(base_url="https://example.test/v1", timeout_seconds=1, repair_enabled=False,
+        key_reader=lambda _: "offline-only", client=httpx.Client(transport=httpx.MockTransport(respond)))
+    provider = NvidiaDesignAgentProvider(llm_provider=transport)
+    monkeypatch.setattr(provider, "_source_quest_facts", lambda _: [
+        {"objective": quest["objective"], "reward": quest["reward"], "source_chunk_ids": [anchor]},
+    ])
+    reason = "Record the undecided interaction key as an open implementation decision."
+    result = provider.revise(original, evidence, reason, ["quest_hooks"], review_request=REQUEST)
+    assert result.content["quest_hooks"]["content"]["quests"][0]["source_chunk_ids"] == citations
+    citations[:] = [supplemental]
+    with pytest.raises(NvidiaStructuredOutputError):
+        provider.revise(original, evidence, reason, ["quest_hooks"], review_request=REQUEST)
+
+
 def test_npc_only_revision_keeps_quests_exact_and_uses_frozen_quest_context():
     from pydantic import ValidationError
     original = source()

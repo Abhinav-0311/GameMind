@@ -35,7 +35,7 @@ interface StepItem {
 }
 
 interface ReadinessState {
-  blueprintId: string;
+  blueprint: BlueprintResponse;
   value: BlueprintReadinessResponse;
 }
 
@@ -262,21 +262,19 @@ export default function BlueprintsDashboard() {
   }, []);
 
   useEffect(() => {
-    const blueprintId = activeBlueprint?.id;
-    if (!blueprintId) return;
-
+    if (!activeBlueprint) return;
     let active = true;
     api
-      .getBlueprintReadiness(blueprintId)
+      .getBlueprintReadiness(activeBlueprint.id)
       .then((result) => {
-        if (active) setReadinessState({ blueprintId, value: result });
+        if (active) setReadinessState({ blueprint: activeBlueprint, value: result });
       })
       .catch(() => undefined);
 
     return () => {
       active = false;
     };
-  }, [activeBlueprint?.id]);
+  }, [activeBlueprint]);
 
   useEffect(() => {
     const documentId = activeBlueprint?.document_id;
@@ -373,11 +371,14 @@ export default function BlueprintsDashboard() {
 
   const activeSection = reviewSections.find((section) => section.id === activeSectionId) || reviewSections[0];
   const selectedDocument = documents.find((doc) => doc.id === selectedDocId);
+  const designReviewHref = selectedDocument && selectedDocument.chunks_count > 0
+    ? `/design-agent?document=${encodeURIComponent(selectedDocument.id)}`
+    : null;
   const supportingDocuments = documents.filter((doc) => doc.id !== selectedDocId);
   const proposalDocuments = documents.filter((doc) => doc.source_kind === "change_proposal");
   const blueprintIsApproved = activeBlueprint?.status === "approved";
   const blueprintIsMaterialized = Boolean(activeBlueprint?.materialization_manifest);
-  const readiness = readinessState && readinessState.blueprintId === activeBlueprint?.id ? readinessState.value : null;
+  const readiness = readinessState?.blueprint === activeBlueprint ? readinessState.value : null;
   const decisionCoverage = decisionCoverageState && decisionCoverageState.documentId === activeBlueprint?.document_id
     ? decisionCoverageState.value
     : null;
@@ -413,8 +414,11 @@ export default function BlueprintsDashboard() {
     },
     {
       label: "Runtime",
-      detail: blueprintIsMaterialized ? "Ready" : "Not materialized",
-      complete: blueprintIsMaterialized,
+      detail: readiness?.status === "runtime_deferred" ? "Deferred for this design"
+        : !blueprintIsMaterialized ? "Not materialized"
+        : !readiness ? "Readiness unconfirmed"
+        : readiness.can_serve_runtime ? "Bundle available" : "Needs repair",
+      complete: readiness?.can_serve_runtime === true,
       active: Boolean(activeBlueprint && blueprintIsApproved && !blueprintIsMaterialized),
     },
   ];
@@ -500,7 +504,7 @@ export default function BlueprintsDashboard() {
       setBlueprints(existingBlueprints);
       setActiveBlueprint(updated);
       setMaterializationReviewOpen(false);
-      setSuccess("Runtime data materialized. The simulator or a game client can fetch it.");
+      setSuccess("Materialization finished. Check created and skipped records below.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Materialization failed.");
     } finally {
@@ -546,7 +550,7 @@ export default function BlueprintsDashboard() {
   };
 
   const handleRuntimeBundle = async () => {
-    if (!activeBlueprint) return;
+    if (!activeBlueprint || !readiness?.can_serve_runtime) return;
 
     setError(null);
     setSuccess(null);
@@ -556,8 +560,8 @@ export default function BlueprintsDashboard() {
       setRuntimeBundle(bundle);
       setExportData(null);
       setSuccess("Runtime bundle loaded.");
-    } catch {
-      setError("Could not fetch runtime bundle.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not fetch runtime bundle.");
     }
   };
 
@@ -617,13 +621,16 @@ export default function BlueprintsDashboard() {
             Convert one game document into a usable build plan.
           </h1>
           <p className="mt-5 max-w-2xl text-base leading-7 text-[var(--text-secondary)]">
-            Generate a grounded blueprint, review each section, approve it, then materialize only the data your runtime
-            should consume.
+            Preview what GameMind can extract locally. Use Design Agent to generate a cited quest handoff, review it,
+            and download the approved brief.
           </p>
         </div>
 
         <div className="flex flex-wrap gap-3">
-          <Link href="/knowledge" className="btn-secondary">
+          {designReviewHref && <Link href={designReviewHref} className="btn-primary">
+            Review in Design Agent
+          </Link>}
+          <Link href="/knowledge" className={designReviewHref ? "btn-secondary" : "btn-primary"}>
             Add source
           </Link>
           {activeBlueprint && activeBlueprint.status === "draft" && (
@@ -632,7 +639,7 @@ export default function BlueprintsDashboard() {
               onClick={handleApprove}
               disabled={isApproving || !readiness?.can_approve}
               title={readiness && !readiness.can_approve ? "Resolve the blueprint quality blockers before approval." : undefined}
-              className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isApproving ? "Approving" : !readiness ? "Checking quality" : readiness.can_approve ? "Approve" : "Resolve blockers"}
             </button>
@@ -760,8 +767,8 @@ export default function BlueprintsDashboard() {
                     </details>
                   )}
 
-                  <button type="button" onClick={handleGenerate} disabled={isGenerating || !selectedDocId} className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-50">
-                    {isGenerating ? "Generating" : supportingDocIds.length > 0 ? `Generate from ${supportingDocIds.length + 1} sources` : "Generate blueprint"}
+                  <button type="button" onClick={handleGenerate} disabled={isGenerating || !selectedDocId} className="btn-secondary w-full disabled:cursor-not-allowed disabled:opacity-50">
+                    {isGenerating ? "Generating" : supportingDocIds.length > 0 ? `Generate locally from ${supportingDocIds.length + 1} sources` : "Generate local blueprint"}
                   </button>
                   <button type="button" onClick={handleReviewSource} disabled={isReviewingSource || !selectedDocId} className="btn-secondary w-full disabled:cursor-not-allowed disabled:opacity-50">
                     {isReviewingSource ? "Reviewing source" : "Review source"}
@@ -996,9 +1003,16 @@ export default function BlueprintsDashboard() {
                         Export JSON
                       </button>
                       {blueprintIsMaterialized && (
-                        <button type="button" onClick={handleRuntimeBundle} disabled={readiness?.status === "runtime_deferred"} className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50">
+                        <button type="button" onClick={handleRuntimeBundle} disabled={!readiness?.can_serve_runtime}
+                          aria-describedby={!readiness?.can_serve_runtime ? "runtime-bundle-blocker" : undefined}
+                          className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50">
                           Runtime bundle
                         </button>
+                      )}
+                      {blueprintIsMaterialized && !readiness?.can_serve_runtime && (
+                        <p id="runtime-bundle-blocker" className="w-full text-sm leading-5 text-[var(--text-secondary)]">
+                          {readiness?.runtime_release_blockers?.[0] ?? "Runtime bundle availability could not be confirmed."}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1077,7 +1091,9 @@ export default function BlueprintsDashboard() {
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div>
                       <p className="page-kicker">Runtime result</p>
-                      <h2 className="mt-3 text-2xl font-semibold text-[var(--foreground)]">Materialization complete</h2>
+                      <h2 className="mt-3 text-2xl font-semibold text-[var(--foreground)]">
+                        {skippedRuntimeItems > 0 ? "Materialized with skipped items" : "Materialization complete"}
+                      </h2>
                       <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">
                         GameMind created or updated runtime records and skipped anything unsafe or duplicate.
                       </p>

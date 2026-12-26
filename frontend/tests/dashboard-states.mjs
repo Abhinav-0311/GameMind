@@ -49,6 +49,7 @@ function runFixture(status, scorecard = passedScore) {
 
 const browser = await chromium.launch({ headless: true, args: ["--disable-logging"] });
 let passed = 0;
+const failures = [];
 async function check(name, path, fixtures, verify, viewport = { width: 1440, height: 1000 }) {
   if (process.env.DASHBOARD_TEST_FILTER && !name.includes(process.env.DASHBOARD_TEST_FILTER)) return;
   const context = await browser.newContext({ viewport });
@@ -126,6 +127,9 @@ async function check(name, path, fixtures, verify, viewport = { width: 1440, hei
     assert.deepEqual(crashes, [], "Browser runtime errors");
     passed += 1;
     console.log(`PASS ${name}`);
+  } catch (error) {
+    failures.push(name);
+    console.error(`FAIL ${name}: ${error.message}`);
   } finally {
     await context.close();
   }
@@ -184,7 +188,7 @@ async function setTheme(page, theme) {
 
 try {
   for (const width of [1440, 375]) {
-    let current = { ...runFixture("failed"), provider_name: "nvidia", current_node: "critique", critique: null };
+    let current = { ...runFixture("failed"), provider_name: "nvidia", degraded: true, current_node: "critique", critique: null };
     let failureId = "failed-1";
     const requests = [];
     await check(`Retry critique retains draft and consent: ${width}px`, "/design-agent", {
@@ -203,6 +207,8 @@ try {
         return current;
       },
     }, async (page) => {
+      await visible(page, "Run warning");
+      await absent(page, "Local fallback");
       const retry = page.getByRole("button", { name: "Retry critique", exact: true });
       await retry.click();
       const dialog = page.getByRole("dialog");
@@ -502,7 +508,7 @@ try {
     "/api/v1/design-agent/runs": [{ ...runFixture("completed"), defer_runtime: true,
       critique: { ...runFixture("completed").critique, artifact_id: "reviewed-draft-before-final-snapshot" } }],
   }, async (page) => {
-    await visible(page, "Design-only review · Runtime integration deferred. Design approval does not enable runtime export or materialization.");
+    await visible(page, "Runtime integration is deferred. Design approval does not enable runtime export or materialization.");
     assert.equal(await page.getByRole("button", { name: "Download runtime JSON", exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole("button", { name: "Download technical brief", exact: true }).isDisabled(), false);
     await visible(page, "Previous draft critique");
@@ -536,7 +542,7 @@ try {
         await visible(page, "No draft was generated. Inspect the failed step in the workflow trace.");
         await visible(page, "Planner unavailable");
         assert.ok(new URL(page.url()).searchParams.get("run") === failed.id);
-        await absent(page, "No runs yet");
+        await absent(page, "No runs yet. Choose an indexed GDD and set the objective to prepare your first review.");
         await absent(page, "0 tokens");
         await visible(page, "Token usage unknown");
         await page.reload();
@@ -642,6 +648,20 @@ try {
     assert.equal(await page.getByRole("button", { name: "Runtime deferred", exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole("button", { name: "Export JSON", exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole("button", { name: "Export brief", exact: true }).isDisabled(), false);
+  });
+  await check("Empty materialization exposes the runtime blocker without offering release", "/blueprints", {
+    "/api/v1/blueprints/": [{ ...deferredBlueprint, materialization_manifest: { last_materialized_at: now } }],
+    "/api/v1/blueprints/fixture-blueprint/provenance": { blueprint_id: "fixture-blueprint", sections: [] },
+    "/api/v1/blueprints/fixture-blueprint/readiness": { status: "runtime_review", can_approve: true,
+      can_materialize: true, can_serve_runtime: false, runtime_release_reason: "empty_materialization",
+      runtime_release_blockers: ["Materialization did not produce runtime records."], missing_required: [], blockers: [], advisories: [] },
+  }, async (page) => {
+    await visible(page, "Materialization did not produce runtime records.");
+    const bundle = page.getByRole("button", { name: "Runtime bundle", exact: true });
+    assert.equal(await bundle.isDisabled(), true);
+    assert.equal(await bundle.getAttribute("aria-describedby"), "runtime-bundle-blocker");
+    await absent(page, "Bundle available");
+    assert.equal(await page.getByRole("button", { name: "Export brief", exact: true }).isEnabled(), true);
   });
   const dialogueBlueprint = { ...deferredBlueprint,
     npc_archetypes: { content: { npcs: [
@@ -796,7 +816,7 @@ try {
     ["Sources", "/knowledge", "Source library unavailable", "No source documents yet.", "Retry sources"],
     ["Blueprints", "/blueprints", "Blueprint workspace unavailable", "No documents yet", "Retry blueprints"],
     ["Decisions", "/decisions", "Decision workspace unavailable", "Add a source before making decisions.", "Retry decisions"],
-    ["Design agent", "/design-agent", "Design-agent workspace unavailable", "No runs yet", "Retry design agent"],
+    ["Design agent", "/design-agent", "Design-agent workspace unavailable", "No runs yet. Choose an indexed GDD and set the objective to prepare your first review.", "Retry design agent"],
   ];
   for (const [name, path, errorTitle, emptyTitle, retryLabel] of libraryCases) {
     await check(`${name} failed source load is not an empty library`, path, { "/api/v1/documents/": { httpError: 500 } }, async (page, responses) => {
@@ -805,6 +825,13 @@ try {
       responses["/api/v1/documents/"] = [];
       await page.getByRole("button", { name: retryLabel, exact: true }).click();
       await visible(page, emptyTitle);
+      if (name === "Decisions") {
+        const openSources = page.getByRole("link", { name: "Open Sources", exact: true });
+        assert.equal(await openSources.getAttribute("href"), "/knowledge?source_kind=gdd");
+        await absent(page, "Decision count unavailable");
+        await openSources.click();
+        await page.waitForURL("**/knowledge?source_kind=gdd");
+      }
     });
   }
   await check("Source detail failure does not show a stale source and can retry", "/knowledge", { "/api/v1/documents/fixture-source": { httpError: 500 } }, async (page, responses) => {
@@ -888,11 +915,11 @@ try {
       },
     }, async (page) => {
       await visible(page, "citation_gap");
-      const artifact = page.getByRole("heading", { name: "Summary", exact: true });
-      const box = await artifact.boundingBox();
-      assert.ok(box && box.y + box.height < 900, `The artifact heading should fit in the initial viewport, not below a full prompt (y=${box?.y})`);
+      const handoff = page.getByRole("heading", { name: "Quest handoff", exact: true });
+      const box = await handoff.boundingBox();
+      assert.ok(box && box.y + box.height < 900, `The first review surface should fit in the initial viewport (y=${box?.y})`);
       const disclosure = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: /^Full objective$/ }) });
-      const objective = disclosure.locator("p");
+      const objective = disclosure.getByText(run.objective, { exact: true });
       assert.equal(await objective.isVisible(), false, "Full objective starts collapsed");
       const trigger = disclosure.locator("summary");
       await trigger.focus();
@@ -971,6 +998,7 @@ try {
     }, async (page, responses) => {
       if (width === 375) await setTheme(page, "dark");
       const choices = page.getByRole("group", { name: "Proposals to review" }).getByRole("checkbox");
+      await choices.first().waitFor();
       assert.equal(await choices.count(), 2);
       for (const choice of await choices.all()) assert.equal(await choice.isChecked(), false);
       await visible(page, "Selections are unsaved until you submit approval. They do not verify GDD facts or runtime behaviour.");
@@ -988,7 +1016,7 @@ try {
       }
       await page.getByRole("button", { name: "Approve run", exact: true }).click();
       await page.getByRole("alert").filter({ hasText: "Fixture failure" }).waitFor({ state: "visible" });
-      assert.deepEqual(submitted, { decision: "approve", artifact_id: "artifact", confirmed_proposals:
+      assert.deepEqual(submitted, { decision: "approve", artifact_id: "artifact", acknowledge_degraded: false, confirmed_proposals:
         proposals.map(({ section, record_id, assumption }) => ({ section, record_id, assumption })) });
       for (const choice of await choices.all()) assert.equal(await choice.isChecked(), false, "409 clears unsaved acceptance");
       await choices.nth(0).check(); await choices.nth(1).check();
@@ -1035,7 +1063,7 @@ try {
       await choices.nth(0).check(); await choices.nth(1).check();
       await page.getByRole("button", { name: "Approve run", exact: true }).click();
       await visible(page, "Blueprint approved and final artifact locked.");
-      assert.deepEqual(submitted, { decision: "approve", artifact_id: "artifact-v2", confirmed_proposals:
+      assert.deepEqual(submitted, { decision: "approve", artifact_id: "artifact-v2", acknowledge_degraded: false, confirmed_proposals:
         proposals.map(({ section, record_id, assumption }) => ({ section, record_id, assumption })) });
       assert.equal(await choices.count(), 0, "Completed drafts have no editable confirmations");
       assert.equal(await page.getByRole("button", { name: "Approve run", exact: true }).count(), 0);
@@ -1049,7 +1077,7 @@ try {
       const request = page.getByRole("button", { name: "Request revision", exact: true });
       await request.waitFor({ state: "visible" });
       assert.equal(await request.isDisabled(), true);
-      await visible(page, `Revisions used: ${used}/${maximum}`);
+      await visible(page, `Saved revisions: ${used}/${maximum}`);
       await visible(page, "Revision budget exhausted. Start a new run with a clearer objective and fresh provider consent. This draft stays unchanged.");
       assert.equal(await page.getByRole("button", { name: "Approval blocked", exact: true }).isDisabled(), true);
       assert.equal(await page.getByRole("button", { name: "Send revision request", exact: true }).count(), 0);
@@ -1074,7 +1102,7 @@ try {
     assert.equal(await page.getByRole("button", { name: "Send revision request", exact: true }).isEnabled(), true);
     responses["/api/v1/design-agent/runs"][0].revision_count = 2;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await visible(page, "Revisions used: 2/2");
+    await visible(page, "Saved revisions: 2/2");
     assert.equal(await page.getByRole("button", { name: "Send revision request", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Request revision", exact: true }).isDisabled(), true);
   });
@@ -1141,11 +1169,11 @@ try {
         await page.getByLabel("What must change?", { exact: true }).fill(reason);
         await send.click();
         await visible(page, "Revision rejected; previous draft retained.");
-        await visible(page, "Revisions used: 1/2");
+        await visible(page, "Saved revisions: 1/2");
         assert.equal(await page.getByLabel("What must change?", { exact: true }).inputValue(), reason);
         await absent(page, "Revision and critique are ready for another review.");
         await send.click();
-        await visible(page, "Revisions used: 2/2");
+        await visible(page, "Saved revisions: 2/2");
         assert.equal(await page.getByRole("button", { name: "Request revision", exact: true }).isDisabled(), true);
         assert.equal(await send.count(), 0);
         assert.equal(rejected, 2, "Rejections never auto-retry");
@@ -1382,7 +1410,7 @@ try {
         await visible(page, "Approval is blocked");
         minimumContrast = Math.min(minimumContrast, await readable(page.getByRole("tab", { name: "Summary", exact: true })));
         minimumContrast = Math.min(minimumContrast, await readable(page.getByText("Review needed", { exact: true }).first()));
-        minimumContrast = Math.min(minimumContrast, await readable(page.getByText("Request a revision or resolve the review items before this draft can become runtime intent.", { exact: true })));
+        minimumContrast = Math.min(minimumContrast, await readable(page.getByText("Address the review findings before approving and downloading a brief.", { exact: true })));
         await page.goto(`${baseUrl}/reset-password`);
         minimumContrast = Math.min(minimumContrast, await readable(page.getByText(/This reset link is incomplete/)));
         minimumContrast = Math.min(minimumContrast, await readable(page.getByRole("link", { name: "Request a new reset link" })));
@@ -1394,7 +1422,8 @@ try {
   if (Number.isFinite(minimumContrast)) {
     console.log(`Minimum measured semantic-text contrast: ${minimumContrast.toFixed(2)}:1.`);
   }
-  console.log(`\n${passed} dashboard state checks passed; real backend mutations and hosted calls: 0.`);
+  console.log(`\n${passed} passed, ${failures.length} failed; real backend mutations and hosted calls: 0.`);
+  if (failures.length > 0) process.exitCode = 1;
 } finally {
   await browser.close();
 }

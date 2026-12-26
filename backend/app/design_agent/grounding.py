@@ -366,16 +366,34 @@ def _add_integration_steps(validated: dict[str, Any], *, design_contract_version
             flags = [item["flag"] for item in contract["objectives"]]
             zero = ", ".join(f"{flag}=false" for flag in flags)
             full = ", ".join(f"{flag}=true" for flag in flags)
+            # Only infer this gate when one action explicitly follows both other objectives.
+            gated_actions = [item for item in contract["objectives"] if re.search(
+                r"\bafter both (?:other )?(?:tasks|objectives|prerequisites)\b",
+                actions.get(item["event"], ""), re.I)]
+            gated = gated_actions[0] if len(flags) == 3 and len(gated_actions) == 1 else None
+            ordered_objectives = [item for item in contract["objectives"] if item != gated]
+            if gated:
+                ordered_objectives.append(gated)
             generated_steps.append(
                 f"Contract check (not executed): Setup: active; {zero}. Action: interact without an objective event. "
                 f"Expect: active; {zero}; play dialogue only if its declared situation is satisfied.")
-            for item in contract["objectives"]:
+            for item in ordered_objectives:
+                if item == gated:
+                    prerequisites_ready = ", ".join(f"{flag}={'false' if flag == item['flag'] else 'true'}" for flag in flags)
+                    generated_steps.extend([
+                        f"Contract check (not executed): Setup: active with neither or only one prerequisite complete. "
+                        f"Action: attempt '{item['objective']}' early. Expect: active; preserve all flags; "
+                        f"do not emit {item['event']} or award completion rewards.",
+                        f"Contract check (not executed): Setup: active; {prerequisites_ready}. "
+                        f"Action: {actions[item['event']]}. Expect: completed; {full}.",
+                    ])
+                    continue
                 partial = ", ".join(f"{flag}={'true' if flag == item['flag'] else 'false'}" for flag in flags)
                 lifecycle = "completed" if len(flags) == 1 else "active"
                 check = (f"Contract check (not executed): Setup: active; {zero}. "
                          f"Action: {actions.get(item['event'], item['objective'])} until its proposed event ({item['event']}) occurs. "
                          f"Expect: {lifecycle}; {partial}.")
-                remaining = [f"{actions.get(other['event'], other['objective'])} (event: {other['event']})" for other in contract["objectives"]
+                remaining = [f"{actions.get(other['event'], other['objective'])} (event: {other['event']})" for other in ordered_objectives
                              if other["flag"] != item["flag"]]
                 if remaining:
                     check += f" Action: perform remaining objectives ({'; '.join(remaining)}). Expect: completed; {full}."
@@ -574,6 +592,24 @@ def _restart_checks_active_state(state: str, check: str) -> bool:
                for term in terms)
 
 
+def _fixed_collection_count_claim(contract: dict, clause: str) -> bool:
+    """Use only a known cumulative completion rule, not arbitrary numbers in dialogue."""
+    objective, = contract["objectives"]
+    action = contract["event_actions"].get(objective["event"], "")
+    quota = re.fullmatch(r"Complete when the player has ([a-z]+) at least ([1-9][0-9]*) ([a-z -]+)\.", action, re.I)
+    if not quota or int(quota[2]) < 2:
+        return False
+    verb, _, target = quota.groups()
+    material = re.split(r" from ", target, maxsplit=1, flags=re.I)[0]
+    unit = re.split(r" of ", material, maxsplit=1, flags=re.I)[0]
+    names = "|".join(re.escape(name) for name in sorted({target, material, unit}, key=len, reverse=True))
+    return bool(re.search(
+        rf"\b(?:you|we)(?: have|['’]ve)\s+(?:(?:only|already)\s+)?{re.escape(verb)}\s+"
+        r"(?:(?:only|exactly)\s+)?(?:[0-9]+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        rf"(?:{names})(?=[\s]*[,.!;]|$)", clause, re.I,
+    ))
+
+
 def _shared_progress_claim(mapping: dict[str, Any], quests: list[dict[str, Any]]) -> str | None:
     """Recognize a few English state assertions, not arbitrary dialogue meaning.
 
@@ -592,7 +628,7 @@ def _shared_progress_claim(mapping: dict[str, Any], quests: list[dict[str, Any]]
     else:
         return None
     contract = quest.get("state_contract")
-    if not contract or len(contract["objectives"]) < 2:
+    if not contract or not contract["objectives"]:
         return None
     situation = _normalise_for_quote_match(mapping["situation"])
     if condition:
@@ -607,6 +643,10 @@ def _shared_progress_claim(mapping: dict[str, Any], quests: list[dict[str, Any]]
         )
     if not shared_incomplete:
         return None
+    multiple = len(contract["objectives"]) > 1
+    counted_progress = not multiple and condition and condition["stage"] == "progress"
+    if not multiple and not counted_progress:
+        return None
     words = [set(re.findall(r"[a-z]+", item["objective"].casefold())) for item in contract["objectives"]]
     shared = set.intersection(*words)
     anchors = set.union(*words) - shared - _DEPENDENCY_STOPWORDS - {
@@ -614,7 +654,8 @@ def _shared_progress_claim(mapping: dict[str, Any], quests: list[dict[str, Any]]
     }
     anchors = {word for word in anchors if len(word) > 2}
     state_assertion = (
-        r"(?:still\s+(?:breathe|stand)|(?:(?:still\s+)?(?:is|are|remains?|lies?)\s+)?(?:still\s+)?"
+        r"(?:still\s+(?:breathe|stand)|(?:(?:(?:has|have)\s+(?:yet\s+to\s+be|not\s+yet\s+been)|"
+        r"(?:still\s+)?(?:is|are|remains?|lies?))\s+)?(?:still\s+)?"
         r"(?:closed|locked|down|low|lowered|uncleared|unraised|unfinished|incomplete|pending|gone|cleared|defeated|raised|open))\b"
     )
     objective_assertion = (re.compile(
@@ -631,7 +672,9 @@ def _shared_progress_claim(mapping: dict[str, Any], quests: list[dict[str, Any]]
             continue
         if re.match(r"^(?:return|come back|wait)\s+(?:when|once|until)\b", clause, re.I):
             continue  # Future instructions do not assert that their conditions hold now.
-        if count_assertion.search(clause) or (objective_assertion and objective_assertion.search(clause)):
+        if multiple and (count_assertion.search(clause) or (objective_assertion and objective_assertion.search(clause))):
+            return clause
+        if counted_progress and not re.search(r"\b(?:when|once)\b", clause, re.I) and _fixed_collection_count_claim(contract, clause):
             return clause
     return None
 
@@ -655,6 +698,27 @@ def _first_interaction_repeat_conflict(mapping: dict[str, Any]) -> bool:
     ))
 
 
+def _quest_quantities(quest: dict, evidence: list[dict]):
+    """Ignore only the identifier of a fully named, cited level, never a bare target."""
+    labels = set()
+    for item in evidence:
+        if (str(item.get("chunk_id")) not in quest["source_chunk_ids"]
+                or "quest_hooks" not in (item.get("matched_sections") or [])):
+            continue
+        for line in str(item.get("content") or "").splitlines():
+            heading = re.fullmatch(r"#{1,6}\s+(Level|Mission|Chapter)\s+(\d+):\s+(.+)", line.strip(), re.I)
+            if heading and not re.search(r"\d", heading[3]):
+                labels.add(r"\b" + re.escape(heading[1]) + r"\s+" + heading[2]
+                           + r":?\s+" + re.escape(heading[3]) + r"(?!\w)")
+
+    def amounts(text: str) -> set[str]:
+        for label in sorted(labels, key=len, reverse=True):
+            text = re.sub(label, " ", text, flags=re.I)
+        return set(re.findall(r"\b\d+(?:\.\d+)?\b", text))
+
+    return amounts
+
+
 def _quest_source_gaps(quests: list[dict], evidence: list[dict]) -> list[dict[str, str]]:
     from app.services.blueprint_service import BlueprintService
 
@@ -663,6 +727,7 @@ def _quest_source_gaps(quests: list[dict], evidence: list[dict]) -> list[dict[st
     by_id = {str(item["chunk_id"]): item for item in evidence if "quest_hooks" in (item.get("matched_sections") or [])}
     gaps = []
     for quest in quests:
+        amounts = _quest_quantities(quest, evidence)
         identities = {_normalise_for_quote_match(quest[key]) for key in ("title", "objective")}
         rewards = set()
         quantities = set()
@@ -675,11 +740,11 @@ def _quest_source_gaps(quests: list[dict], evidence: list[dict]) -> list[dict[st
                 if identities & {_normalise_for_quote_match(source[key]) for key in ("title", "objective")}:
                     if source["reward"]:
                         rewards.add(_normalise_for_quote_match(source["reward"]))
-                    quantities.update(re.findall(r"\b\d+(?:\.\d+)?\b", source["objective"]))
+                    quantities.update(amounts(source["objective"]))
         contract = quest.get("state_contract") or {}
         actions = contract.get("event_actions") or {}
         objectives = contract.get("objectives") or []
-        if quantities and any(quantities - set(re.findall(r"\b\d+(?:\.\d+)?\b", text)) for text in (
+        if quantities and any(quantities - amounts(text) for text in (
                 quest["objective"], " ".join(item["objective"] for item in objectives),
                 " ".join(actions.get(item["event"], "") for item in objectives))):
             gaps.append({"code": "quest_source_quantity_coverage", "section": "quest_hooks", "record": quest["title"],
@@ -736,12 +801,11 @@ def _request_coverage_gaps(
         actions = contract.get("event_actions") or {}
         if contract and (review_request or {}).get("design_contract_version") == 2:
             # shortcut: missing explicit numerals only; threshold meaning still needs source/human review.
-            numbers = r"\b\d+(?:\.\d+)?\b"
+            amounts = _quest_quantities(quest, evidence or [])
             objectives = contract["objectives"]
-            missing = set(re.findall(numbers, quest["objective"])) - set(re.findall(
-                numbers, " ".join(item["objective"] for item in objectives)))
+            missing = amounts(quest["objective"]) - set().union(*(amounts(item["objective"]) for item in objectives))
             incomplete_actions = [item["objective"] for item in objectives if
-                set(re.findall(numbers, item["objective"])) - set(re.findall(numbers, actions.get(item["event"], "")))]
+                amounts(item["objective"]) - amounts(actions.get(item["event"], ""))]
             if missing or incomplete_actions:
                 add("quest_quantity_coverage", "quest_hooks", quest["title"],
                     f"Quest '{quest['title']}' drops explicit objective numerals from its state objectives "
@@ -798,15 +862,24 @@ def _request_coverage_gaps(
             condition = mapping.get("eligibility")
             label = _normalise_for_quote_match(mapping["situation"])
             # Exact model-authored labels only; do not infer purpose from arbitrary dialogue prose.
-            if (condition and (review_request or {}).get("design_contract_version") == 2
-                    and ((label == "greeting" and condition["stage"] != "greeting")
-                         or (label == "quest offer" and condition["stage"] in {"progress", "completion"}))):
-                add("dialogue_stage_situation", "npc_archetypes", npc["name"],
-                    f"NPC '{npc['name']}' trigger '{mapping['trigger']}' has declared situation "
-                    f"'{mapping['situation']}' but stage '{condition['stage']}'. Clarify its interaction purpose "
-                    "and intended availability instead of silently treating a greeting or offer as quest progress. "
-                    "Greetings may remain quest-scoped; offers need an explicit activation/availability decision. "
-                    "Proposal confirmation cannot resolve the mismatched declaration.")
+            if condition and (review_request or {}).get("design_contract_version") == 2:
+                if (label in {"before quest acceptance", "initial encounter before quest acceptance",
+                              "the offer is available before acceptance", "quest offer before acceptance"}
+                        and condition["stage"] == "greeting" and condition["quest_id"] is not None
+                        and condition["lifecycle"] == "active"):
+                    add("dialogue_stage_situation", "npc_archetypes", npc["name"],
+                        f"NPC '{npc['name']}' trigger '{mapping['trigger']}' has declared situation "
+                        f"'{mapping['situation']}' but requires an active quest. If the greeting is meant to play "
+                        "after acceptance, correct its situation. Otherwise decide pre-acceptance availability "
+                        "separately; confirming a proposal does not resolve this contradiction.")
+                elif ((label == "greeting" and condition["stage"] != "greeting")
+                      or (label == "quest offer" and condition["stage"] in {"progress", "completion"})):
+                    add("dialogue_stage_situation", "npc_archetypes", npc["name"],
+                        f"NPC '{npc['name']}' trigger '{mapping['trigger']}' has declared situation "
+                        f"'{mapping['situation']}' but stage '{condition['stage']}'. Clarify its interaction purpose "
+                        "and intended availability instead of silently treating a greeting or offer as quest progress. "
+                        "Greetings may remain quest-scoped; offers need an explicit activation/availability decision. "
+                        "Proposal confirmation cannot resolve the mismatched declaration.")
             if (active_progress and not mapping.get("eligibility") and re.search(r"\b(?:progress|incomplete)\b", _normalise_for_quote_match(mapping["trigger"]))
                     and not re.search(r"\bactive\b", _normalise_for_quote_match(mapping["situation"]))):
                 add("dialogue_active_attempt", "npc_archetypes", npc["name"],
@@ -824,8 +897,8 @@ def _request_coverage_gaps(
             if claim := _shared_progress_claim(mapping, quests):
                 add("dialogue_progress_state", "npc_archetypes", npc["name"],
                     f"NPC '{npc['name']}' trigger '{mapping['trigger']}' declares zero and partial "
-                    f"progress eligibility but makes a fixed objective-state assertion: {claim} "
-                    "A shared reminder must also fit either completed objective. Use a state-neutral "
+                    f"progress eligibility but makes a fixed objective-state or collection-count assertion: {claim} "
+                    "A shared reminder must fit every eligible partial state. Use a state-neutral "
                     "reminder or explicitly reviewed state-specific situations. This bounded English "
                     "check does not establish semantic correctness for other wording.")
 
@@ -931,7 +1004,7 @@ def _request_coverage_gaps(
 
 def assess_draft_advisories(
     content: dict[str, Any], *, evidence: list[dict[str, Any]] | None = None,
-    resolved_decisions: list[dict[str, Any]] | None = None,
+    resolved_decisions: list[dict[str, Any]] | None = None, gameplay_only: bool = False,
 ) -> list[DraftQualityAdvisory]:
     """Read-only exact recognizers, separate from every finding and approval metric."""
     from app.design_agent.finding_reviews import content_digest
@@ -950,6 +1023,7 @@ def assess_draft_advisories(
     by_id = {q["id"]: q for q in quests}
     suffixes = {q["id"]: int(match[1]) for q in quests
                 if (match := re.search(r"(\d+)$", q["id"]))}
+    quest_speakers: dict[str, list[str]] = {}
     for i, npc in enumerate(content.get("npc_archetypes", {}).get("content", {}).get("npcs", [])):
         for j, trigger in enumerate(npc.get("dialogue_triggers", [])):
             situation = trigger["situation"]
@@ -969,7 +1043,12 @@ def assess_draft_advisories(
                       if (trigger.get("eligibility") or {}).get("quest_id") is not None}
         if len(linked_ids) == 1:
             quest_id = next(iter(linked_ids))
-            if quest_id in suffixes and sum(q["id"] == quest_id for q in quests) == 1:
+            if sum(q["id"] == quest_id for q in quests) != 1:
+                continue
+            name = npc.get("name")
+            if isinstance(name, str) and name.strip():
+                quest_speakers.setdefault(quest_id, []).append(name.strip())
+            if quest_id in suffixes:
                 for field in ("assumptions", "notes", "implementation_notes", "relationship_notes"):
                     notes = npc.get(field, [])
                     if not isinstance(notes, list):
@@ -997,7 +1076,13 @@ def assess_draft_advisories(
                 add("objective_text_copied_as_dialogue", "medium", [base + f"/dialogue_hooks/{j}", *[p for p, _ in matches]],
                     "Dialogue exactly repeats an objective after text normalization. Review whether this is useful spoken dialogue.",
                     {"dialogue": dialogue, "objectives": [{"path": p, "value": text} for p, text in matches]})
-        if isinstance(quest.get("objective"), str) and quest["objective"].strip() and dialogues == []:
+            narrator = next((name for name in quest_speakers.get(quest["id"], []) if re.match(
+                rf"{re.escape(name)}\s+(?:notes|remarks)\s+that\s+\S", dialogue.lstrip(), re.I)), None)
+            if narrator:
+                add("quest_dialogue_narration", "low", [base + f"/dialogue_hooks/{j}"],
+                    "This hook begins by describing what a linked NPC says. Check whether it should be a direct spoken line.",
+                    {"dialogue": dialogue, "npc_name": narrator})
+        if isinstance(quest.get("objective"), str) and quest["objective"].strip() and dialogues == [] and not gameplay_only:
             add("empty_quest_dialogue", "low", [base + "/dialogue_hooks"],
                 "This quest has an objective but no quest dialogue hook. Confirm whether it should be silent or needs a spoken line.",
                 {"objective": quest["objective"], "dialogue_hooks": []})
@@ -1050,7 +1135,21 @@ def assess_artifact_quality(
                          if (review_request or {}).get("defer_runtime") is True
                          and not any(gap["code"] == "runtime_deferral_scope" for gap in request_gaps) else [])
     unspecified_sections = ["npc_memory_design"] if memory_is_unspecified(validated, review_request) else []
-    required_sections = [name for name in BLUEPRINT_SECTION_KEYS if name not in deferred_sections + unspecified_sections]
+    excluded = []
+    if (review_request or {}).get("gameplay_only") is True:
+        for section, key in (("npc_archetypes", "npcs"), ("npc_memory_design", "rules")):
+            value = validated[section]
+            if value["content"] == {key: []} and not value["citations"] and any(w.strip() for w in value["warnings"]):
+                excluded.append(section)
+            else:
+                request_gaps.append({"section": section, "code": "gameplay_only_scope",
+                                     "issue": "Gameplay only requires an empty, uncited list with a scope warning."})
+        quests = validated["quest_hooks"]["content"]["quests"]
+        if not quests or any(q["dialogue_hooks"] for q in quests):
+            request_gaps.append({"section": "quest_hooks", "code": "gameplay_only_scope",
+                                 "issue": "Gameplay only requires a quest without dialogue hooks."})
+    required_sections = [name for name in BLUEPRINT_SECTION_KEYS
+                         if name not in deferred_sections + unspecified_sections + excluded]
     unsupported_sections = [
         section_name
         for section_name in required_sections
@@ -1159,12 +1258,16 @@ def assess_artifact_quality(
     if deferred_sections:
         for metric in metrics:
             metric["detail"] += " Design-only scope: runtime preview explicitly deferred, not assessed as complete or grounded. Runtime release remains blocked."
+    if excluded:
+        for metric in metrics:
+            metric["detail"] += " Gameplay only. Excluded from scoring: " + ", ".join(excluded) + "."
     if unspecified_sections:
         for metric in metrics:
             metric["detail"] += " NPC memory: Unspecified, not assessed. Scores cover assessed sections only; this is not proof of source absence or a complete memory design."
     return {
         **({"deferred_sections": deferred_sections, "runtime_deferred": True}
            if (review_request or {}).get("defer_runtime") is True else {}),
+        **({"excluded_sections": excluded, "assessed_sections": required_sections} if excluded else {}),
         **({"unspecified_sections": unspecified_sections, "assessed_sections": required_sections}
            if (review_request or {}).get("allow_unspecified_memory") is True else {}),
         "metrics": metrics,
@@ -1305,6 +1408,7 @@ def validate_design_approval(
     if not current_scorecard["passed"]:
         raise ValueError(", ".join(current_scorecard["blockers"]))
     validated = validate_generated_blueprint(content, evidence, require_actionable=True,
+        actionable_sections={"quest_hooks"} if (review_request or {}).get("gameplay_only") is True else None,
         design_contract_version=(review_request or {}).get("design_contract_version", 1))
     validated = ground_blueprint_citations(validated, evidence)
     scorecard = assess_artifact_quality(validated, confirmed_proposals, review_request=review_request, evidence=evidence)

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { api, getActiveProjectId, subscribeToProjectChange, type WorkspaceMember } from "@/lib/api";
+import { api, getActiveProjectId, requestFailureMessage, subscribeToProjectChange, type WorkspaceMember } from "@/lib/api";
 
 const roleDescription = {
   owner: "Full workspace control",
@@ -19,6 +19,8 @@ export default function WorkspacePage() {
 function WorkspaceContent({ projectId }: { projectId: string }) {
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [membersRetry, setMembersRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"editor" | "viewer">("editor");
@@ -49,22 +51,22 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
     };
 
     loadWorkspace()
-      .catch((reason: unknown) => active && setError(reason instanceof Error ? reason.message : "Could not load workspace members."))
+      .catch((reason: unknown) => active && setMembersError(requestFailureMessage(reason, "Workspace members")))
       .finally(() => active && setIsLoading(false));
 
     return () => { active = false; };
-  }, [projectId]);
+  }, [projectId, membersRetry]);
 
   const currentMember = useMemo(
     () => members.find((member) => member.email === currentEmail),
     [currentEmail, members]
   );
-  const canInvite = currentMember?.role === "owner";
+  const canInvite = !isLoading && !membersError && currentMember?.role === "owner";
 
   const submitInvite = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const invitee = email.trim().toLowerCase();
-    if (!invitee) return;
+    if (!invitee || !canInvite || isInviting) return;
 
     setIsInviting(true);
     setError(null);
@@ -98,6 +100,16 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
           </div>
           {isLoading ? (
             <div className="px-6 py-10 text-sm text-[var(--text-secondary)]">Loading members...</div>
+          ) : membersError ? (
+            <div className="px-6 py-10">
+              <p className="font-medium text-[var(--foreground)]" role="alert">Workspace members unavailable.</p>
+              <p className="mt-2 text-sm text-[var(--text-secondary)]">{membersError}</p>
+              <button type="button" className="btn-secondary mt-4" onClick={() => {
+                setIsLoading(true);
+                setMembersError(null);
+                setMembersRetry((value) => value + 1);
+              }}>Retry members</button>
+            </div>
           ) : isAnonymousLocalMode ? (
             <div className="px-6 py-10">
               <p className="font-medium text-[var(--foreground)]">Local workspace</p>
@@ -126,7 +138,7 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
           <p className="page-kicker">Invite</p>
           <h2 id="invite-heading" className="mt-2 text-xl font-semibold text-[var(--foreground)]">Add a collaborator</h2>
           <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
-            {canInvite ? "They will receive a seven-day invitation link." : "Only workspace owners can invite collaborators."}
+            {membersError ? "Reload members to check who can invite collaborators." : canInvite ? "They will receive a seven-day invitation link." : "Only workspace owners can invite collaborators."}
           </p>
           {canInvite ? <form className="mt-6 space-y-4" onSubmit={submitInvite}>
             <label className="block text-sm font-medium text-[var(--foreground)]">
@@ -151,7 +163,7 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
               {isInviting ? "Creating invitation..." : "Send invitation"}
             </button>
           </form>
-          : isAnonymousLocalMode ? (
+          : isLoading || membersError ? null : isAnonymousLocalMode ? (
             <div className="mt-6">
               <Link href="/login" className="btn-secondary w-full justify-center">Sign in to collaborate</Link>
             </div>

@@ -239,7 +239,9 @@ function DecisionsContent() {
       URL.revokeObjectURL(url);
       setNotice("Technical brief template downloaded. Complete the placeholders, then upload it as a technical brief.");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not prepare the technical brief template.");
+      setError(reason instanceof TypeError
+        ? "Could not download the template. Check the API connection, then try the download again."
+        : reason instanceof Error ? reason.message : "Could not prepare the technical brief template.");
     } finally {
       setDownloadingTemplate(false);
     }
@@ -255,7 +257,9 @@ function DecisionsContent() {
             Decisions stay attached to one source revision. They clarify scope without rewriting your original GDD or inventing requirements.
           </p>
         </div>
-        <p className="text-sm font-semibold text-[var(--text-secondary)]">{loading || decisionsLoading ? "Loading decisions" : sourcesError || decisionsError || !selectedDocumentId ? "Decision count unavailable" : `${openCount} open decision${openCount === 1 ? "" : "s"}`}</p>
+        {(loading || decisionsLoading || sourcesError || decisionsError || selectedDocumentId) && (
+          <p className="text-sm font-semibold text-[var(--text-secondary)]">{loading || decisionsLoading ? "Loading decisions" : sourcesError || decisionsError ? "Decision count unavailable" : `${openCount} open decision${openCount === 1 ? "" : "s"}`}</p>
+        )}
       </section>
 
       {(error || notice) && (
@@ -325,7 +329,8 @@ function DecisionsContent() {
           ) : !selectedDocumentId ? (
             <div className="border-y border-[var(--border)] py-16 text-center">
               <h2 className="text-xl font-semibold text-[var(--foreground)]">Add a source before making decisions.</h2>
-              <p className="mt-3 text-sm text-[var(--text-secondary)]">Upload a GDD in Sources, then return here for a guided first-pass review.</p>
+              <p className="mt-3 text-sm text-[var(--text-secondary)]">Upload a GDD to start a guided review.</p>
+              <Link href="/knowledge?source_kind=gdd" className="btn-primary mt-5">Open Sources</Link>
             </div>
           ) : decisions.length === 0 ? (
             <div className="border-y border-[var(--border)] py-16 text-center">

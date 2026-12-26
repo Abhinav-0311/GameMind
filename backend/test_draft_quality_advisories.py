@@ -119,6 +119,29 @@ def more_advisory_draft():
     }
 
 
+def test_quest_hooks_warn_about_clear_narration_by_the_linked_npc():
+    draft = more_advisory_draft()
+    npcs = draft['npc_archetypes']['content']['npcs']
+    npcs[0]['name'], npcs[1]['name'] = 'Eldrin', 'Kaelen'
+    ash_pass, mining = draft['quest_hooks']['content']['quests']
+    ash_pass['dialogue_hooks'] = [
+        'Eldrin notes that the Ash Pass remains contested.',
+        'Kaelen remarks that the pass is unsafe.',  # Other quest's speaker; ambiguous.
+        '“Eldrin notes that the pass is unsafe,” I told the scout.',
+        'Clear the guards, then raise the flag.',
+    ]
+    mining['dialogue_hooks'] = ['Kaelen remarks that the mine requires five chunks.', 'Mind your footing at the veins.']
+    before = copy.deepcopy(draft)
+    advisories = [item for item in grounding.assess_draft_advisories(draft) if item.check == 'quest_dialogue_narration']
+    assert [item.paths for item in advisories] == [
+        ['/quest_hooks/content/quests/0/dialogue_hooks/0'], ['/quest_hooks/content/quests/1/dialogue_hooks/0']]
+    assert [item.values for item in advisories] == [
+        {'dialogue': ash_pass['dialogue_hooks'][0], 'npc_name': 'Eldrin'},
+        {'dialogue': mining['dialogue_hooks'][0], 'npc_name': 'Kaelen'},
+    ]
+    assert draft == before
+
+
 def test_more_advisories_report_exact_values_without_changing_the_draft():
     draft = more_advisory_draft()
     before = copy.deepcopy(draft)

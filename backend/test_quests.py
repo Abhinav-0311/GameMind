@@ -175,6 +175,40 @@ def test_objective_progression_and_completion_memory(db, test_npc):
     assert mem.metadata_json["quest_title"] == "Eldrin's Valve"
     assert mem.metadata_json["npc_slug"] == test_npc.slug
 
+
+@pytest.mark.parametrize("last_increment", [1, 2])
+def test_frostpeak_mining_completes_at_or_above_five(db, test_npc, last_increment):
+    objective = "Mine 5 chunks of raw sky-iron ore from the cliffside veins."
+    quest = client.post("/api/v1/quests", json={
+        "npc_slug": test_npc.slug,
+        "title": "Frostpeak sky-iron mining",
+        "description": objective,
+        "objectives": [{
+            "objective_index": 0,
+            "description": objective,
+            "target_type": "ResourceNode",
+            "target_id": "sky_iron_vein",
+            "quantity_required": 5,
+        }],
+    })
+    assert quest.status_code == 201, quest.text
+    player = {"quest_id": quest.json()["id"], "player_id": f"frostpeak_miner_{last_increment}"}
+    started = client.post("/api/v1/quests/progress", json=player)
+    assert started.status_code == 201, started.text
+    assert started.json()["objectives_state"] == {"0": 0}
+
+    payload = {**player, "objective_index": 0}
+    update = "/api/v1/quests/progress/update"
+    four = client.post(update, json={**payload, "increment_amount": 4})
+    assert four.status_code == 200, four.text
+    assert four.json()["objectives_state"] == {"0": 4} and four.json()["status"] == "active"
+    completed = client.post(update, json={**payload, "increment_amount": last_increment})
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["objectives_state"] == {"0": 5} and completed.json()["status"] == "completed"
+    assert completed.json()["completed_at"] is not None
+    assert client.post(update, json={**payload, "increment_amount": 1}).status_code == 400
+
+
 def test_dialogue_prompt_injection(db, test_npc):
     # Setup active and completed quests for default_player
     # Active Quest

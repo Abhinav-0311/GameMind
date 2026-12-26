@@ -371,6 +371,7 @@ export interface DesignAgentQualityScorecard {
   unresolved_assumptions: { record: string; assumption: string; section?: DesignAgentProposalConfirmation["section"]; record_id?: string }[];
   unsupported_sections?: string[];
   incomplete_sections?: string[];
+  excluded_sections?: string[];
   unspecified_sections?: string[];
   assessed_sections?: string[];
   quest_integration_gaps?: { record_id: string; record: string; objectives: string[] }[];
@@ -437,7 +438,7 @@ export interface DesignFindingReview {
 export interface DraftQualityAdvisory {
   id: string;
   check: "quest_label_mismatch" | "objective_text_copied_as_dialogue" | "warning_in_rules"
-    | "empty_quest_dialogue" | "quest_label_in_assumptions" | "runtime_value_without_support";
+    | "empty_quest_dialogue" | "quest_label_in_assumptions" | "runtime_value_without_support" | "quest_dialogue_narration";
   severity: "low" | "medium";
   paths: string[];
   message: string;
@@ -461,6 +462,7 @@ export interface DesignAgentRun {
   draft_evaluation?: DraftQualityEvaluation | null;
   has_evaluation?: boolean;
   defer_runtime?: boolean;
+  gameplay_only?: boolean;
   allow_unspecified_memory?: boolean;
   retrieval_revision: number;
   revision_count: number;
@@ -1059,6 +1061,7 @@ export const api = {
     hosted_provider_consent?: boolean;
     fresh_dialogue?: boolean;
     defer_runtime?: boolean;
+    gameplay_only?: boolean;
     allow_unspecified_memory?: boolean;
     dialogue_policy?: string | null;
   }): Promise<DesignAgentRun> {
