@@ -3,7 +3,7 @@
 Last updated: 2026-12-20
 Last live dashboard verification — 2026-12-22 (E144, Last Seed Ferry operator walkthrough approved and downloaded corrected revision 2).
 Last scoped offline verification: 2026-12-18 (E122, gameplay-only scope and simulated approval through Markdown export).
-Release status: **NOT ACCEPTED**  
+Release status: **ACCEPTED for the dashboard MVP**
 **Current priority — P2.2, P2.5 and P3.2.** Frostpeak, Narbacular Drop and the previously reviewed CyberRakshak variant now have immutable approved design briefs downloaded through the dashboard. Eldrin's corrected progress line passed fresh independent critique and is present in the Frostpeak export. Keep the new CyberRakshak attempt unapproved because its completion speech implies clean play. The remaining content-quality question is repeatability, and runtime proof remains open.
 
 **E74 live result:** All three latest Frostpeak runs reached review, saved a two-field correction, approved, downloaded a brief from an immutable final and passed the documented-metadata integrity verifier. New quests had null runtime and empty dependencies. Generic speech and an unsupported controls assumption still survived review. This is mechanical proof on one GDD, not a useful-handoff or two-GDD acceptance result. Unity stays last.
@@ -487,23 +487,37 @@ does not compensate for a failed earlier acceptance gate.
   verification and no unresolved critical/high auth or data-integrity defects.
   **E24/E26/E29:** local dirty-tree baseline only; not public-deployment/SMTP sign-off
   or acceptance of generated content, semantic review, approval/export or Unity.
-- [ ] **MVP.2** Phases 1–3 accepted for the two baseline GDDs through the normal
+- [x] **MVP.2** Phases 1–3 accepted for the two baseline GDDs through the normal
   flow: useful content, real review, bounded correction and honest evidence.
-- [ ] **MVP.3** Phase 4 accepted: explicit approval and successful useful brief
+- [x] **MVP.3** Phase 4 accepted: explicit approval and successful useful brief
   export; unsafe/unapproved runtime release remains blocked.
-- [ ] **MVP.4** Phase 5 accepted: actual browser walkthrough, usable essential
+- [x] **MVP.4** Phase 5 accepted: actual browser walkthrough, usable essential
   states, clear onboarding and a reproducible honest demo.
-- [ ] **MVP.5** No unresolved critical/high defect in the core journey. Remaining
+- [x] **MVP.5** No unresolved critical/high defect in the core journey. Remaining
   lower-severity limitations have impact, workaround and explicit acceptance.
-- [ ] **MVP.6** Acceptance record identifies revision/dirty-tree scope, inputs,
+- [x] **MVP.6** Acceptance record identifies revision/dirty-tree scope, inputs,
   mode/models, run/artifact IDs, exact checks/results, requests and limitations.
   Re-run affected gates after subsequent relevant changes.
-- [ ] **MVP.7** Final human review of the actual exported content and dashboard
-  journey is recorded. Only then change Release status to ACCEPTED.
+- [x] **MVP.7** Project owner sign-off is recorded for the operator-verified
+  exports and dashboard journey. Independent developer testing is deferred.
+
+### Dashboard MVP acceptance record
+
+The project owner accepted the operator walkthrough for the dashboard MVP and deferred independent developer testing. Acceptance covers cited quest and NPC dialogue briefs with explicit review, correction, approval, and download. Frontend polish follows this release, then the Unity slice.
+
+| GDD | Hosted evidence on `dashboard-mvp-rc1` | Immutable approved artifact |
+| --- | --- | --- |
+| Frostpeak | E153. Both Ash Pass actions and the five-chunk mining threshold. | `105959e8-aff4-4587-b6a0-0cab61b45467` |
+| CyberRakshak | E153. The safe exit completes the mission and PATCH has three scoped triggers. | `49337fae-d313-49b3-abab-be06e7c208ad` |
+| Last Seed Ferry | E156–E157. A short objective in a fresh browser, followed by source review and a targeted correction. | `a3a31cfc-25cc-4039-96e4-a2bce8a488f1` |
+
+The isolated hosted walkthroughs used Gemini Flash-Lite and local planning. E153 used nine requests and E156–E157 used seven, including provider retries. First drafts still need source review because automated critique can miss quest and dialogue defects. Reviewer correction and explicit approval are part of the verified workflow. Unity execution and independent developer usability remain future validation.
+
+The release includes the E158 follow-up over RC1. It passed 1,371 offline backend tests, 29 frontend API tests, 128 browser fixture checks, lint, the production build, Compose validation, and API readiness. The shortened critique prompt has offline coverage. Hosted evidence uses the pinned RC1 prompt.
 
 ## 7. Current blockers and next work
 
-**Current handoff gate (2026-12-13).** Verify the saved E120 handoffs against the GDDs and actual triggers. A deliberately silent puzzle still conflicts with mandatory NPC approval checks. Keep the existing gate until an explicit scope is defined and tested. First-draft utility, corrected design approval and independent developer usability remain separate open outcomes.
+**Current handoff gate.** E153 and E155 verified corrected dashboard downloads on RC1. E156 tested a short first-use objective in a fresh browser and caught source defects that critique missed. E157 corrected and approved that saved draft. The owner accepted the agent-operated walkthrough and deferred independent developer testing. The E120 silent-puzzle case remains outside the verified quest-and-dialogue examples.
 
 | ID | Confirmed blocker | Checklist affected | Next focused action |
 | --- | --- | --- | --- |
@@ -989,6 +1003,12 @@ new evidence and date it; do not infer acceptance from old implementation claims
 | E150 — 2026-12-26 | <QA_DIR>/last-seed-ferry-developer-test/operator/Last-Seed-Ferry-Developer-Test-Approved.md · final-run.json · ../server/http-attempts.json | Authorized operator uploaded the GDD from Home and reviewed the draft in the dashboard. Initial critique missed the repeatable hint and omitted control decision. The saved revision restored the once-per-delivery hint and the undecided default binding. Fresh critique passed, early export returned 409, and approval produced an immutable final with a successful browser download. | Four of five authorized Gemini requests used, all HTTP 200. The gate was closed. Verified the quest event, one-time reward, wrong-tray recovery and dialogue against the GDD. Unaided human completion remains open. |
 | E151 | `docs/demo/cyberrakshak_dashboard_demo.md` · `README.md` | P5.4 documentation. Replaced the historical presenter path with a timed CyberRakshak design workflow based on E142. Checked the three saved exports against their immutable artifact IDs and verified the Markdown links. | Presenter script and replay instructions ready. Recording, a pinned release candidate, unaided use, and final human sign-off remain open. Zero Gemini requests. |
 | E152 | `dashboard-mvp-rc1` · <QA_DIR>/cyberrakshak-portfolio-demo/GameMind-CyberRakshak-Demo.mp4 | Local candidate snapshot and narrated replay of E142 using original UI captures, the saved before-and-after completion event, and the downloaded Markdown. The replay is evidence of the historical operator workflow. | Release acceptance, independent developer use, and fresh verification of the pinned candidate remain open. Zero Gemini requests. |
+| E153 | `dashboard-mvp-rc1` at `64e965c742c7` · <QA_DIR>/dashboard-mvp-rc1-verification/verified-results.json | Fresh browser uploads of both baseline GDDs on the pinned source. Initial critiques missed unsupported failure and restart rules and state-dependent Frostpeak dialogue, plus ambiguous CyberRakshak completion wording. Focused revisions passed fresh critique and source review. Both early exports were blocked, both revised designs were explicitly approved, and both browser downloads matched their immutable final artifact IDs. | Nine of ten authorized Gemini requests used, five Frostpeak including one generation 503 and four CyberRakshak. Gate closed. This is operator evidence for MVP.2 and MVP.3. Unaided use and final human sign-off remain open. |
+| E154 | `dashboard-mvp-rc1` at `64e965c742c7` · <QA_DIR>/dashboard-mvp-rc1-last-seed-ferry/tester-workspace.json | Created a fresh Last Seed Ferry workspace in a separate QA database on the pinned source. Verified empty Sources and Design Agent history in Chromium. Prepared a goal-only task card with the GDD. | Five tester-only Gemini requests authorized and enabled after setup. Zero setup requests. Tester outcome and final sign-off remain open. |
+| E155 | <QA_DIR>/dashboard-mvp-rc1-last-seed-ferry/operator/Last-Seed-Ferry-RC1-Approved.md · final-run.json · ../server/http-attempts.json | User reauthorized the five requests for an operator walkthrough. Uploaded the GDD on pinned RC1 and revised the saved draft to remove implied urgency in Rook's offer, clarify the one-time hint and wrong-tray behavior, and leave the default interact key undecided. Fresh critique and source review passed. Approved the immutable design and captured the dashboard download. | Four Gemini requests, all HTTP 200. Gate closed. Unaided developer acceptance remains open. |
+| E156 | <QA_DIR>/dashboard-mvp-rc1-first-use/ · `operator/run.json` · `retry/run.json` · `server/http-attempts.json` | Agent first-use test of pinned RC1 with a short objective. Created a fresh workspace, indexed the GDD and recovered from three provider 503s through a replacement run. Generation and critique then returned 200. The review found placement used as completion, a repeatable hint and the omitted interact-key decision. | Five authorized requests used. Held approval after source review. The fresh draft and evidence remain available for a focused correction. |
+| E157 | <QA_DIR>/dashboard-mvp-rc1-first-use/verification.json · `retry/Last-Seed-Ferry-First-Use-Approved.md` | Revised the saved draft to use tray acceptance as the completion event, preserve the one-time reward and immediate retry, restore the open input decision, and correct Rook's offer and hint. Fresh critique passed. Early export returned 409. Dashboard approval finalized the exact reviewed design and the browser downloaded the Markdown. | Two additional requests, both HTTP 200. Seven requests total including E156. Gate closed. Agent-operated first-use proof. |
+| E158 | <QA_DIR>/dashboard-mvp-rc1-first-use/verification.json · `browser-regressions.log` | RC1 full run exposed an overlong critique prompt and two stale test expectations. Shortened the prompt and updated the offer enum and historical Frostpeak fixture to exercise current citation contracts. On the RC1 source plus those fixes, seven focused tests and the full offline backend suite passed. Frontend lint, production build, 29 API tests, 128 intercepted browser cases, Compose validation and API health/readiness passed. | 1,371 backend tests passed, one load test deselected. The hosted operator evidence in E153 and E157 is from pinned RC1. The shortened prompt has offline coverage. |
 
 The immutable final artifact preserves the reviewed design content, with explicitly enumerated deterministic server metadata additions (memory_unspecified and runtime_deferred plus its warning). Raw reviewed and final hashes may therefore differ; the verifier checks both hashes and rejects every other difference.
 

@@ -58,9 +58,21 @@ def test_mock_absent_summary_falls_back_in_source_order():
 
 def test_hosted_frostpeak_summary_preserves_saved_exact_source_contract():
     saved = json.loads((Path(__file__).parent / 'tests/fixtures/frostpeak_b4c_reviewed.json').read_text())
-    provider = NvidiaDesignAgentProvider(llm_provider=BlueprintCapturingProvider(saved['content'],
-        source_ids={item['chunk_id']: f'S{index}' for index, item in enumerate(saved['evidence'])}))
-    result = provider.generate({**saved['config'], 'design_contract_version': 2, 'objective': saved['objective']}, saved['evidence'])
+    evidence = saved['evidence']
+    content = saved['content']
+    plan = {**saved['config'], 'design_contract_version': 2, 'objective': saved['objective']}
+    compacted = NvidiaDesignAgentProvider._compact_evidence(evidence, focus_text=plan['objective'],
+                                                             preserve_level_headings=True)
+    # Adapt the historical model reply to current section and quest citation constraints.
+    art_chunk = next(item for item in compacted if 'Stylized Dark Fantasy' in item['content']
+                     and 'art_style_direction' in item['matched_sections'])
+    content['art_style_direction']['citations'] = [art_chunk['chunk_id']]
+    facts = {fact['objective']: fact for fact in NvidiaDesignAgentProvider._source_quest_facts(compacted)}
+    for quest in content['quest_hooks']['content']['quests']:
+        quest['source_chunk_ids'] = facts[quest['objective']]['source_chunk_ids']
+    provider = NvidiaDesignAgentProvider(llm_provider=BlueprintCapturingProvider(content,
+        source_ids={item['chunk_id']: f'S{index}' for index, item in enumerate(compacted)}))
+    result = provider.generate(plan, evidence)
     assert result.content['summary'] == {
         **saved['content']['summary'], 'confidence': 'Medium'}
 

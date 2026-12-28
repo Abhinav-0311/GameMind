@@ -355,7 +355,7 @@ def test_gemini_schema_reduction_defaults_to_revision_only_without_mutating_full
             assert reduced == full
             if node == 'generate_blueprint':
                 assert reduced['$defs']['DraftDialogue']['properties']['stage']['enum'] == [
-                    'greeting', 'progress', 'completion', 'failed', 'other']
+                    'offer', 'greeting', 'progress', 'completion', 'failed', 'other']
             return
         types.JSONSchema.model_validate(reduced)
         assert json.loads(json.dumps(reduced)) == reduced

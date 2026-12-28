@@ -22,7 +22,7 @@ GameMind is an AI game-design co-pilot for solo and small indie teams that turns
 - Key-less mock mode is local deterministic extraction: no new content generation and no complete design-run approval flow. [Mock walkthrough](docs/acceptance/2026-10-27-browser-walkthrough.md), [scope/limits](MVP.md).
 - Retrieval uses **hashed lexical vectors, not semantic embeddings**. Unity/runtime integration is **not covered by this dashboard MVP**. [MVP scope and reproduction notes](MVP.md).
 
-**Dashboard release acceptance remains open.** The recorded runs demonstrate design approval and export. An unaided developer walkthrough and final sign-off are still pending. [Dashboard release checklist](MVP.md#6-dashboard-mvp-release-checklist).
+**Dashboard MVP accepted.** The owner accepted the first-use operator walkthrough. Independent developer testing and Unity execution remain future validation. [Dashboard release checklist](MVP.md#6-dashboard-mvp-release-checklist).
 
 ## Recorded results, including failures
 
