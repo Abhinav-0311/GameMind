@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ModalDialog from "@/components/ModalDialog";
 import FieldCorrectionDialog, { correctionFields } from "@/components/FieldCorrectionDialog";
 import FrozenDesignEvidence from "@/components/FrozenDesignEvidence";
@@ -209,6 +209,8 @@ function PreApprovalScorecard({ scorecard, current = false, findings = [] }: { s
 function ApprovalGate({ scorecard, needsRevision, status, revisionBudgetExhausted, proposalsSelected, approvalBlockedReason, sourceDocumentId }: { scorecard?: DesignAgentQualityScorecard; needsRevision: boolean; status: string; revisionBudgetExhausted: boolean; proposalsSelected: boolean; approvalBlockedReason?: string | null; sourceDocumentId?: string }) {
   const blockers = scorecard?.blockers ?? [];
   const blocked = needsRevision || (scorecard ? !scorecard.passed : false);
+  const proposalsPending = !needsRevision && blockers.length === 1 && blockers[0] === "Integration readiness"
+    && Boolean(scorecard?.unresolved_assumptions?.length) && !scorecard?.quest_integration_gaps?.length;
   if (status !== "awaiting_review") {
     const lifecycle = status === "completed"
       ? { title: "Review complete", body: "The final artifact is locked. Historical quality findings remain visible below." }
@@ -261,15 +263,11 @@ function ApprovalGate({ scorecard, needsRevision, status, revisionBudgetExhauste
   return (
     <section className="border-b border-amber-500/30 bg-amber-500/8 p-5" aria-label="Approval blocked">
       <p className="page-kicker">Approval status</p>
-      <div className="mt-2 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-bold text-[var(--foreground)]">Approval is blocked</h3>
-          <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">{revisionBudgetExhausted
-            ? "Start a new run after addressing the review findings."
-            : "Address the review findings before approving and downloading a brief."}</p>
-        </div>
-        <span className="shrink-0 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-[var(--warning-text)]">Review needed</span>
-      </div>
+      <h3 className="mt-2 text-sm font-bold text-[var(--foreground)]">Approval is blocked</h3>
+      <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">{proposalsPending
+        ? "Review the proposed design choices before submitting approval."
+        : revisionBudgetExhausted ? "Start a new run after addressing the review findings."
+          : "Address the review findings before approving and downloading a brief."}</p>
       {sourceDocumentId && Boolean(scorecard?.unsupported_sections?.length) && (
         <p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">
           Check the GDD for the sections missing citations. If the details are absent, upload a source revision before starting a new review.{" "}
@@ -382,6 +380,13 @@ export default function DesignAgentPage() {
   const revisionBlocked = revisionBudgetExhausted || failedRevisionLimitReached;
   const completed = activeRun?.status === "completed";
   const activeRunId = activeRun?.id;
+  const approvedDownload = useRef<HTMLButtonElement>(null);
+  const pendingApprovalRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeRunId || pendingApprovalRun.current !== activeRunId || !completed || action !== null) return;
+    pendingApprovalRun.current = null;
+    approvedDownload.current?.focus();
+  }, [action, activeRunId, completed]);
   const activeRunStatus = activeRun?.status;
   const latestCritiqueExecution = trace ? [...trace.items].reverse().find((item) => item.node_name === "critique") : undefined;
   const failedCritique = activeRun?.status === "failed" && activeRun.current_node === "critique"
@@ -631,6 +636,9 @@ export default function DesignAgentPage() {
         confirmed_proposals: decision === "approve" ? selectedProposals : undefined,
         acknowledge_degraded: decision === "approve" ? degradedAcknowledged : undefined,
       });
+      if (decision === "approve" && ["review_queued", "approved", "completed"].includes(run.status)) {
+        pendingApprovalRun.current = run.id;
+      }
       replaceRun(run);
       setRejectOpen(false);
       setCorrectionDraft(null);
@@ -700,6 +708,7 @@ export default function DesignAgentPage() {
     if (kind === "runtime" && activeRun.defer_runtime) return;
     setAction(kind);
     setError(null);
+    setNotice(null);
     try {
       if (kind === "brief") {
         const exported = await api.getDesignAgentTechnicalBrief(activeRun.id);
@@ -741,25 +750,29 @@ export default function DesignAgentPage() {
     <div className="page-shell">
       <header className={overview.overview}>
         <div className="min-w-0">
-          <p className="page-kicker">Governed workflow</p>
-          <h1 className={`display-title mt-2 ${overview.title}`}>Design agent</h1>
+          <h1 className={`display-title ${overview.title}`}>Design agent</h1>
           <p className="mt-3 max-w-[44ch] text-base leading-6 text-[var(--text-secondary)]">
-            Turn a game design document into a cited draft. Review what the source supports before anything becomes final.
+            {completed ? "Your approved design is ready to hand off."
+              : activeRun ? "Check the draft against its sources before approving the handoff."
+              : "Turn an indexed game design document into a cited draft."}
           </p>
           <div className="mt-4 flex flex-wrap gap-2 sm:mt-5">
-            {setupOpen ? (
+            {completed ? (
+              <>
+                <button id="design-agent-download" ref={approvedDownload} type="button" className="btn-primary scroll-mt-24" onClick={() => exportArtifact("brief")} disabled={action !== null}>
+                  {action === "brief" ? "Preparing…" : "Download technical brief"}
+                </button>
+                {artifactId && <a className="btn-secondary" href="#design-quest-handoff">Open approved design</a>}
+              </>
+            ) : setupOpen ? (
               <a className="btn-primary" href="#design-agent-setup">Continue setup</a>
             ) : activeRun && (activeRun.status === "failed" || !artifactId) ? (
               <a className="btn-primary" href="#design-workflow-trace" onClick={openWorkflowTrace}>View workflow trace</a>
-            ) : completed ? (
-              <>
-                <button type="button" className="btn-primary" onClick={() => exportArtifact("brief")} disabled={action !== null}>
-                  {action === "brief" ? "Preparing…" : "Download technical brief"}
-                </button>
-                <a className="btn-secondary" href="#design-quest-handoff">Open approved design</a>
-              </>
             ) : activeRun ? (
-              <a className="btn-primary" href="#design-quest-handoff">Review draft</a>
+              <>
+                {artifactId && <a className="btn-primary" href="#design-quest-handoff">Review draft</a>}
+                {reviewable && <a className="btn-secondary" href="#design-review">Go to approval</a>}
+              </>
             ) : null}
             <button
               type="button"
@@ -1005,7 +1018,7 @@ export default function DesignAgentPage() {
       {activeRun && (
         <>
           {(activeRun.degraded || activeRun.defer_runtime || activeRun.allow_unspecified_memory) && (
-            <ul aria-label="Run scope" className="mb-4 space-y-1 border-l-2 border-[var(--border-strong)] pl-3 text-xs leading-5 text-[var(--text-secondary)]">
+            <ul aria-label="Run scope" className="my-4 space-y-1 border-l-2 border-[var(--border-strong)] pl-3 text-xs leading-5 text-[var(--text-secondary)]">
               {activeRun.degraded && <li>A provider step failed or used fallback during this run. Review the workflow trace. Approval still requires all design checks and your acknowledgement.</li>}
               {activeRun.defer_runtime && <li>Runtime integration is deferred. Design approval does not enable runtime export or materialization.</li>}
               {activeRun.gameplay_only && <li>Gameplay only. NPCs, memory and dialogue are outside this run.</li>}
@@ -1019,7 +1032,6 @@ export default function DesignAgentPage() {
               const reached = completed || index < currentStage;
               return (
                 <li key={stage} className={overview.stage} aria-current={current ? "step" : undefined} data-stopped={stopped || undefined}>
-                  <span className={overview.number} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
                   <span className="text-xs font-semibold">{stage}</span>
                   <span className="text-xs">{stopped ? "Stopped" : current ? "Current" : reached ? "Done" : "Pending"}</span>
                 </li>
@@ -1027,8 +1039,7 @@ export default function DesignAgentPage() {
             })}
           </ol>
 
-          <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-            <div className="min-w-0 space-y-6">
+          <div className={overview.reviewLayout} data-has-draft={Boolean(artifactId)}>
               {activeRun.current_artifact && <QuestHandoff key={activeRun.current_artifact.id}
                 artifact={activeRun.current_artifact} status={activeRun.status} gameplayOnly={activeRun.gameplay_only}
                 corrections={reviewable && !revisionBlocked && artifactId ? {
@@ -1039,70 +1050,9 @@ export default function DesignAgentPage() {
                 } : undefined}
                 onShowDetails={() => setActiveSection("quest_hooks")}
                 onShowTrace={openWorkflowTrace} />}
-            <section id="design-blueprint-details" tabIndex={-1} className="status-strip min-w-0 scroll-mt-24 overflow-hidden rounded-lg">
-              <div className="border-b border-[var(--border)] px-5 pt-5">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                  <div>
-                    <p className="page-kicker">Artifact · version {activeRun.current_artifact?.version ?? "—"}</p>
-                    <h2 className="mt-2 text-xl font-bold">{activeSectionMeta.label}</h2>
-                    <p className="mt-1 text-sm text-[var(--text-secondary)]">{activeSectionMeta.description}</p>
-                  </div>
-                  {activeSectionData && (
-                    <div className="flex items-center gap-2 pb-1 text-xs text-[var(--text-secondary)]">
-                      {activeSection === "npc_memory_design" && preApprovalScorecard?.unspecified_sections?.includes("npc_memory_design")
-                        ? <span>Unspecified—not assessed</span>
-                        : <><span>{activeSectionData.confidence} confidence</span><span aria-hidden="true">·</span><span>{activeSectionData.citations.length} citations</span></>}
-                    </div>
-                  )}
-                </div>
-                <div className="-mx-1 mt-5 flex gap-1 overflow-x-auto pb-3" role="tablist" aria-label="Blueprint sections">
-                  {sections.map((section) => (
-                    <button
-                      key={section.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSection === section.key}
-                      onClick={() => setActiveSection(section.key)}
-                      className={`shrink-0 rounded-lg px-3 py-2 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] ${
-                        activeSection === section.key
-                          ? "bg-[var(--accent-highlight)] text-[#191a23]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--card-muted)] hover:text-[var(--foreground)]"
-                      }`}
-                    >
-                      {section.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {artifactId && <FrozenDesignEvidence key={`${activeRun.id}:${artifactId}`} runId={activeRun.id} artifactId={artifactId} references={activeSectionData?.citations ?? []} />}
-              <div className="p-5 sm:p-7">
-                {!activeSectionData ? (
-                  <div className="py-16 text-center text-sm text-[var(--text-secondary)]">
-                    {activeRun.status === "failed" && !activeRun.current_artifact
-                      ? "No draft was generated. Inspect the failed step in the workflow trace."
-                      : "This artifact does not contain the selected section."}
-                  </div>
-                ) : (
-                  <>
-                    <ValueView value={activeSectionData.content} />
-                    {activeSectionData.warnings.length > 0 && (
-                      <div className="mt-7 border-l-2 border-amber-500 pl-4">
-                        <p className="text-xs font-bold text-[var(--foreground)]">Review before approval</p>
-                        <ul className="mt-2 space-y-1 text-sm leading-6 text-[var(--text-secondary)]">
-                          {activeSectionData.warnings.map((warning) => <li key={warning}>{warning}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </section>
-            </div>
-
-            <aside className="status-strip overflow-hidden rounded-lg">
+            <aside id="design-review" tabIndex={-1} aria-labelledby="design-review-heading" className={`status-strip min-w-0 scroll-mt-24 overflow-hidden rounded-lg ${overview.reviewPanel}`}>
+              <h2 id="design-review-heading" className="border-b border-[var(--border)] px-5 py-4 text-lg font-bold">{completed ? "Review record" : "Review and approval"}</h2>
               <ApprovalGate scorecard={preApprovalScorecard} needsRevision={needsRevision} status={activeRun.status} revisionBudgetExhausted={revisionBudgetExhausted} proposalsSelected={confirmationReady} approvalBlockedReason={activeRun.approval_blocked_reason} sourceDocumentId={activeRun.document_ids[0]} />
-              <DraftQualityAdvisories evaluation={activeRun.draft_evaluation} />
-              {preApprovalScorecard && <PreApprovalScorecard scorecard={preApprovalScorecard} current={Boolean(systemChecks)} findings={systemChecks?.findings} />}
               {reviewable && pendingProposals.length > 0 && (
                 <fieldset className="border-b border-[var(--border)] p-5" disabled={action !== null} aria-describedby="proposal-choice-help">
                   <legend className="px-1 text-sm font-semibold">Proposals to review</legend>
@@ -1279,10 +1229,7 @@ export default function DesignAgentPage() {
                 )}
                 {completed && (
                   <div className="grid gap-2">
-                    <p className="mb-2 text-sm font-semibold text-[var(--foreground)]">Approved artifact</p>
-                    <button type="button" className="btn-primary w-full" onClick={() => exportArtifact("brief")} disabled={action !== null}>
-                      {action === "brief" ? "Preparing…" : "Download Markdown"}
-                    </button>
+                    <a href="#design-agent-download" className="btn-secondary w-full">Back to brief download</a>
                     {activeRun.defer_runtime && <p className="text-xs leading-5 text-[var(--text-secondary)]">Runtime integration is deferred for this design.</p>}
                     <button type="button" className="btn-secondary w-full" onClick={() => exportArtifact("runtime")} disabled={action !== null || activeRun.defer_runtime === true}>
                       {action === "runtime" ? "Preparing…" : "Download runtime JSON"}
@@ -1295,7 +1242,67 @@ export default function DesignAgentPage() {
                   </p>
                 )}
               </div>
+              {preApprovalScorecard && <PreApprovalScorecard scorecard={preApprovalScorecard} current={Boolean(systemChecks)} findings={systemChecks?.findings} />}
+              <DraftQualityAdvisories evaluation={activeRun.draft_evaluation} />
             </aside>
+            <section id="design-blueprint-details" tabIndex={-1} className={`status-strip min-w-0 scroll-mt-24 overflow-hidden rounded-lg ${overview.blueprintDetails}`}>
+              <div className="border-b border-[var(--border)] px-5 pt-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <p className="page-kicker">Artifact · version {activeRun.current_artifact?.version ?? "—"}</p>
+                    <h2 className="mt-2 text-xl font-bold">{activeSectionMeta.label}</h2>
+                    <p className="mt-1 text-sm text-[var(--text-secondary)]">{activeSectionMeta.description}</p>
+                  </div>
+                  {activeSectionData && (
+                    <div className="flex items-center gap-2 pb-1 text-xs text-[var(--text-secondary)]">
+                      {activeSection === "npc_memory_design" && preApprovalScorecard?.unspecified_sections?.includes("npc_memory_design")
+                        ? <span>Unspecified—not assessed</span>
+                        : <><span>{activeSectionData.confidence} confidence</span><span aria-hidden="true">·</span><span>{activeSectionData.citations.length} citations</span></>}
+                    </div>
+                  )}
+                </div>
+                <div className="-mx-1 mt-5 flex gap-1 overflow-x-auto pb-3" role="tablist" aria-label="Blueprint sections">
+                  {sections.map((section) => (
+                    <button
+                      key={section.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeSection === section.key}
+                      onClick={() => setActiveSection(section.key)}
+                      className={`shrink-0 rounded-lg px-3 py-2 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] ${
+                        activeSection === section.key
+                          ? "bg-[var(--accent-highlight)] text-[#191a23]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--card-muted)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      {section.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {artifactId && <FrozenDesignEvidence key={`${activeRun.id}:${artifactId}`} runId={activeRun.id} artifactId={artifactId} references={activeSectionData?.citations ?? []} />}
+              <div className="p-5 sm:p-7">
+                {!activeSectionData ? (
+                  <div className="py-16 text-center text-sm text-[var(--text-secondary)]">
+                    {activeRun.status === "failed" && !activeRun.current_artifact
+                      ? "No draft was generated. Inspect the failed step in the workflow trace."
+                      : "This artifact does not contain the selected section."}
+                  </div>
+                ) : (
+                  <>
+                    <ValueView value={activeSectionData.content} />
+                    {activeSectionData.warnings.length > 0 && (
+                      <div className="mt-7 border-l-2 border-amber-500 pl-4">
+                        <p className="text-xs font-bold text-[var(--foreground)]">Review before approval</p>
+                        <ul className="mt-2 space-y-1 text-sm leading-6 text-[var(--text-secondary)]">
+                          {activeSectionData.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
           </div>
 
           {evaluation && (

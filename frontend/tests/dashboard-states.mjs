@@ -1,6 +1,7 @@
 // Run against an existing dashboard: node tests/dashboard-states.mjs
 // All backend requests are intercepted; no game data or provider calls are made.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 
@@ -114,6 +115,13 @@ async function check(name, path, fixtures, verify, viewport = { width: 1440, hei
       response = { httpError: 500 };
     }
     if (response === "abort") return route.abort("failed");
+    if (typeof response === "string") return route.fulfill({
+      status: 200,
+      headers: { ...headers, "content-disposition": 'attachment; filename="approved-brief.md"',
+        "access-control-expose-headers": "content-disposition" },
+      contentType: "text/markdown",
+      body: response,
+    });
     return route.fulfill({ status: response.httpError || 200, headers,
       contentType: "application/json", body: JSON.stringify(response.httpError ? { detail: response.detail ?? "Fixture failure" } : response) });
   });
@@ -513,6 +521,9 @@ try {
     assert.equal(await page.getByRole("button", { name: "Download technical brief", exact: true }).isDisabled(), false);
     await visible(page, "Previous draft critique");
     assert.equal(await page.getByText(/needs its own independent review before approval/).count(), 0);
+    await page.getByRole("button", { name: "New run", exact: true }).click();
+    await visible(page, "Close setup");
+    assert.equal(await page.getByRole("button", { name: "Download technical brief", exact: true }).isEnabled(), true);
   });
   for (const width of [375, 1440]) {
     for (const entry of ["/design-agent", "/decisions"]) {
@@ -1073,6 +1084,19 @@ try {
         proposals.map(({ section, record_id, assumption }) => ({ section, record_id, assumption })) });
       assert.equal(await choices.count(), 0, "Completed drafts have no editable confirmations");
       assert.equal(await page.getByRole("button", { name: "Approve run", exact: true }).count(), 0);
+      const downloadButton = page.getByRole("button", { name: "Download technical brief", exact: true });
+      await page.waitForFunction(() => document.activeElement?.id === "design-agent-download");
+      const exportPath = "/api/v1/design-agent/runs/fixture-run/exports/technical-brief";
+      responses[exportPath] = { httpError: 503, detail: "Brief export is temporarily unavailable" };
+      await downloadButton.click();
+      await page.getByRole("alert").filter({ hasText: "Brief export is temporarily unavailable" }).waitFor();
+      responses[exportPath] = "# Approved quest handoff\n";
+      const downloadReady = page.waitForEvent("download");
+      await downloadButton.click();
+      const download = await downloadReady;
+      assert.equal(download.suggestedFilename(), "approved-brief.md");
+      assert.equal(await readFile(await download.path(), "utf8"), responses[exportPath]);
+      await visible(page, "Technical brief downloaded.");
     }, { width, height: 1000 });
   }
   for (const [width, used, maximum] of [[1440, 1, 1], [768, 2, 2], [375, 3, 2]]) {
@@ -1415,7 +1439,7 @@ try {
         await page.goto(`${baseUrl}/design-agent`);
         await visible(page, "Approval is blocked");
         minimumContrast = Math.min(minimumContrast, await readable(page.getByRole("tab", { name: "Summary", exact: true })));
-        minimumContrast = Math.min(minimumContrast, await readable(page.getByText("Review needed", { exact: true }).first()));
+        minimumContrast = Math.min(minimumContrast, await readable(page.getByRole("heading", { name: "Approval is blocked", exact: true })));
         minimumContrast = Math.min(minimumContrast, await readable(page.getByText("Address the review findings before approving and downloading a brief.", { exact: true })));
         await page.goto(`${baseUrl}/reset-password`);
         minimumContrast = Math.min(minimumContrast, await readable(page.getByText(/This reset link is incomplete/)));

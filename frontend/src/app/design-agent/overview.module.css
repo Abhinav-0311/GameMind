@@ -2,12 +2,12 @@
   display: grid;
   align-items: center;
   gap: 1.25rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
   padding-block: 0.5rem;
 }
 
 .title {
-  font-size: clamp(2.375rem, 4.2vw, 3.75rem);
+  font-size: clamp(2rem, 3.6vw, 3rem);
   line-height: 1.06;
 }
 
@@ -21,7 +21,6 @@
 .runCard {
   padding: 1rem;
   border-radius: 1.25rem;
-  box-shadow: 0 4px 0 var(--border-strong);
 }
 
 .stages {
@@ -38,19 +37,17 @@
   border-color: var(--border);
 }
 
-.number {
-  font-family: var(--font-serif-display);
-  font-size: 1.25rem;
-  font-weight: 500;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
+.reviewLayout {
+  display: grid;
+  align-items: start;
+  gap: 1.5rem;
+  margin-top: 1.5rem;
 }
 
 .stage[aria-current="step"] {
   border-color: var(--on-accent);
   background: var(--accent-highlight);
   color: var(--on-accent);
-  box-shadow: 0 2px 0 var(--border-strong);
 }
 
 .stage[data-stopped="true"] {
@@ -61,15 +58,7 @@
 
 @media (max-width: 39.99rem) {
   .stage {
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: 0.375rem;
     padding: 0.5rem;
-  }
-
-  .number {
-    grid-row: span 2;
-    align-self: center;
-    font-size: 1rem;
   }
 }
 
@@ -85,6 +74,23 @@
 }
 
 @media (min-width: 64rem) {
+  .reviewLayout {
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 20rem);
+    grid-template-rows: min-content auto;
+  }
+
+  .reviewPanel {
+    grid-area: 1 / 2 / span 2;
+  }
+
+  .blueprintDetails {
+    grid-column: 1;
+  }
+
+  .reviewLayout[data-has-draft="false"] .blueprintDetails {
+    grid-row: 1;
+  }
+
   .overview {
     grid-template-columns: minmax(0, 1fr) minmax(20rem, 0.9fr);
     gap: clamp(2rem, 4vw, 4rem);

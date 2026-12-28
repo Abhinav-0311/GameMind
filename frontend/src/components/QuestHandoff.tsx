@@ -87,7 +87,7 @@ export default function QuestHandoff({ artifact, status, gameplayOnly, onShowDet
             const hooks = strings(quest.dialogue_hooks);
             return (
               <article key={`${id ?? "quest"}:${i}`} className="min-w-0 break-words py-5">
-                <h3 className="text-base font-semibold leading-6">{text(quest.title) ?? `Quest ${i + 1}`}</h3>
+                <h3 className="text-lg font-semibold leading-6">{text(quest.title) ?? `Quest ${i + 1}`}</h3>
                 <p className="mt-1 text-sm leading-6">{text(quest.objective) ?? "Player goal not specified."}</p>
                 <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
                   {text(quest.reward) ? <>Reward: {text(quest.reward)}</> : "Reward not specified."}
@@ -111,7 +111,7 @@ export default function QuestHandoff({ artifact, status, gameplayOnly, onShowDet
                                 onClick={() => corrections.request({ path, title, buttonId })}>Rewrite line</button>
                             )}
                           </div>
-                          <blockquote className="mt-1 whitespace-pre-wrap text-sm leading-6">“{spoken}”</blockquote>
+                          <blockquote className="mt-1 whitespace-pre-wrap text-[0.9375rem] italic leading-6">“{spoken}”</blockquote>
                           <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
                             {text(trigger.situation) ?? "Situation not specified"} · {label(questState, eligibility.lifecycle, "Quest state not specified")}
                             {eligibility.progress === "incomplete" ? " · Incomplete objectives" : eligibility.progress === "complete" ? " · Objectives complete" : ""}
