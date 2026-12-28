@@ -79,7 +79,6 @@ export default function KnowledgeBasePage() {
   const [savingSourceKind, setSavingSourceKind] = useState(false);
   const [highlightedChunkId, setHighlightedChunkId] = useState<string | null>(null);
   const [uploadSourceKind, setUploadSourceKind] = useState("gdd");
-  const [reviewReadyId, setReviewReadyId] = useState<string | null>(null);
   const handledTrace = useRef<string | null>(null);
   const detailRequest = useRef(0);
   const [chunkPage, setChunkPage] = useState(0);
@@ -188,7 +187,6 @@ export default function KnowledgeBasePage() {
 
     try {
       const newDoc = await api.uploadDocument(file, uploadSourceKind);
-      setReviewReadyId(newDoc.id);
       setSuccessMsg(`${file.name} was indexed as ${sourceKindMeta[asSourceKind(newDoc.source_kind)].label} and is ready for design review.`);
       await fetchDocuments();
       await handleViewDetails(newDoc.id);
@@ -265,7 +263,6 @@ export default function KnowledgeBasePage() {
 
     try {
       const demoDoc = await api.loadFrostpeakDemoDocument();
-      setReviewReadyId(demoDoc.id);
       setSuccessMsg("Frostpeak demo GDD is indexed and ready for design review.");
       await fetchDocuments();
       await handleViewDetails(demoDoc.id);
@@ -294,25 +291,20 @@ export default function KnowledgeBasePage() {
 
   return (
     <main className="page-shell">
-      <section className="grid items-end gap-6 py-3 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <section className="flex flex-col gap-4 py-3 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-3xl">
-          <p className="page-kicker">Sources</p>
-          <h1 className="display-title mt-4 text-[2.15rem] leading-tight sm:text-[3rem]">
-            Start with source truth.
+          <h1 className="display-title text-[2.15rem] leading-tight sm:text-[3rem]">
+            Source library
           </h1>
-          <p className="mt-5 max-w-2xl text-base leading-7 text-[var(--text-secondary)]">
-            Upload a GDD, lore brief, NPC sheet, quest outline, or level notes. GameMind indexes the file so every
-            blueprint and lore answer can point back to evidence.
+          <p className="mt-3 max-w-xl text-base leading-7 text-[var(--text-secondary)]">
+            Upload a design document or select an indexed source to start a review.
           </p>
         </div>
 
-        <div className="panel-muted rounded-3xl p-5">
-          <p className="page-kicker">Library</p>
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            <Fact label="Sources" value={loadingList ? "--" : listError ? "Unavailable" : String(sourceGroups.length)} />
-            <Fact label="Chunks" value={loadingList ? "--" : listError ? "Unavailable" : String(totalChunks)} />
-          </div>
-        </div>
+        <dl className="flex shrink-0 flex-wrap gap-x-5 gap-y-2 text-sm">
+          <Fact label="Sources" value={loadingList ? "--" : listError ? "Unavailable" : String(sourceGroups.length)} />
+          <Fact label="Chunks" value={loadingList ? "--" : listError ? "Unavailable" : String(totalChunks)} />
+        </dl>
       </section>
 
       {(error || successMsg) && (
@@ -324,18 +316,29 @@ export default function KnowledgeBasePage() {
           }`}
           role={error ? "alert" : "status"}
         >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <span>{error || successMsg}</span>
-            {!error && reviewReadyId && (
-              <div className="flex flex-wrap gap-2">
-                <Link href={`/design-agent?document=${encodeURIComponent(reviewReadyId)}`} className="btn-primary">
-                  Start design review
-                </Link>
-                <Link href={`/decisions?document=${encodeURIComponent(reviewReadyId)}`} className="btn-secondary">
-                  Review design decisions
-                </Link>
-              </div>
-            )}
+          {error || successMsg}
+        </section>
+      )}
+
+      {!listError && !loadingDetail && !detailError && selectedDoc && (
+        <section
+          aria-label="Selected source actions"
+          className="panel mt-6 flex flex-col gap-4 rounded-2xl px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between"
+        >
+          <div className="min-w-0">
+            <p className="text-xs text-[var(--text-secondary)]">Selected source · Revision {selectedDoc.revision_number}</p>
+            <p className="mt-1 break-words text-base font-semibold text-[var(--foreground)]">{selectedDoc.title}</p>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <Link href={`/design-agent?document=${encodeURIComponent(selectedDoc.id)}`} className="btn-primary">
+              Start design review
+            </Link>
+            <Link href={`/blueprints?document=${encodeURIComponent(selectedDoc.id)}`} className="btn-secondary">
+              Generate blueprint
+            </Link>
+            <Link href={`/decisions?document=${encodeURIComponent(selectedDoc.id)}`} className="btn-secondary">
+              Review design decisions
+            </Link>
           </div>
         </section>
       )}
@@ -593,9 +596,6 @@ export default function KnowledgeBasePage() {
                   </div>}
                 </nav>
 
-                <Link href={`/blueprints?document=${encodeURIComponent(selectedDoc.id)}`} className="btn-primary w-full">
-                  Generate blueprint
-                </Link>
                 <label className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] px-4 text-sm font-semibold text-[var(--foreground)] transition hover:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--card)] ${
                   revising ? "cursor-not-allowed opacity-50" : ""
                 }`}>
@@ -629,9 +629,9 @@ export default function KnowledgeBasePage() {
 
 function Fact({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <p className="page-kicker">{label}</p>
-      <p className="mt-3 text-2xl font-semibold text-[var(--foreground)]">{value}</p>
+    <div className="flex items-baseline gap-2">
+      <dt className="text-[var(--text-secondary)]">{label}</dt>
+      <dd className="font-semibold tabular-nums text-[var(--foreground)]">{value}</dd>
     </div>
   );
 }

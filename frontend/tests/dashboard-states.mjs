@@ -837,9 +837,15 @@ try {
   await check("Source detail failure does not show a stale source and can retry", "/knowledge", { "/api/v1/documents/fixture-source": { httpError: 500 } }, async (page, responses) => {
     await visible(page, "Retry selected source");
     await absent(page, "Generate blueprint");
+    await absent(page, "Start design review");
     responses["/api/v1/documents/fixture-source"] = defaults["/api/v1/documents/fixture-source"];
     await page.getByRole("button", { name: "Retry selected source" }).click();
     await visible(page, "Generate blueprint");
+    await page.reload();
+    const review = page.getByRole("region", { name: "Selected source actions" })
+      .getByRole("link", { name: "Start design review", exact: true });
+    await review.waitFor({ state: "visible" });
+    assert.equal(await review.getAttribute("href"), "/design-agent?document=fixture-source");
   });
   await check("Failed decision request is not zero decisions", "/decisions", { "/api/v1/decisions/": { httpError: 500 } }, async (page, responses) => {
     await visible(page, "Decision workspace unavailable");
@@ -1281,7 +1287,7 @@ try {
       await page.keyboard.press("Control+k");
       const search = page.getByRole("textbox", { name: "Search pages" });
       await search.fill("Sources"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
-      await visible(page, "Start with source truth.");
+      await page.getByRole("heading", { name: "Source library", exact: true }).waitFor({ state: "visible" });
     }, { width, height: 900 });
   }
   await check("Mobile drawer traps focus and restores its trigger", "/", {}, async (page) => {
