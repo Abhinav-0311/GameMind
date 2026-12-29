@@ -360,6 +360,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   useLatestRuntimeBundle: 1
   targetBlueprintId: 7e003712-8537-48f3-aee5-968e672adfb2
+  stageShader: {fileID: 4800000, guid: d5f9c8d6bca340a4a6789b4913d76885, type: 3}
 --- !u!1 &400001
 GameObject:
   m_ObjectHideFlags: 0
