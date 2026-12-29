@@ -35,11 +35,16 @@ def key_api(monkeypatch):
     return TestClient(app), selected, owner, other
 
 
-def test_key_is_private_to_account_and_can_be_removed(key_api):
+@pytest.mark.parametrize("key", ["AIza" + "a" * 35, "AQ." + "aB_-" * 48], ids=["standard", "authorization"])
+def test_key_is_private_to_account_and_can_be_removed(key_api, key):
     client, selected, owner, other = key_api
-    key = "fake_key_" + "a" * 30
-    assert client.put("/auth/gemini-key", json={"key": key}).status_code == 204
+    assert client.put("/auth/gemini-key", json={"key": f" {key} "}).status_code == 204
     assert key not in owner.gemini_key_ciphertext
+    assert read_gemini_key(owner) == key
+    invalid_key = key + "\r\nunexpected"
+    invalid_response = client.put("/auth/gemini-key", json={"key": invalid_key})
+    assert invalid_response.status_code == 422
+    assert key not in invalid_response.text
     assert read_gemini_key(owner) == key
     session = client.get("/auth/session")
     assert session.json()["gemini_key_configured"]

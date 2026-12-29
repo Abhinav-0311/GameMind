@@ -49,7 +49,7 @@ export default function GeminiKeySettings({ configured, onChange }: {
             type="password"
             autoComplete="off"
             minLength={20}
-            maxLength={160}
+            maxLength={512}
             required
             value={key}
             onChange={(event) => setKey(event.target.value)}

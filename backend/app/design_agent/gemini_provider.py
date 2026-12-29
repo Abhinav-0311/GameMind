@@ -264,6 +264,12 @@ class GeminiProvider(NvidiaProvider):
             mode = "keep_literals" if node == "revise" else "reduced"
             if node == "revise" and len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > self.revise_keep_literals_max_bytes:
                 schema, mode = _gemini_response_schema(guided_json_schema), "reduced"
+        if node == "critique" and guided_json_schema.get("properties", {}).get("review_mode", {}).get("const") == "defect_detection":
+            # Gemini reliably constrains the fixed protocol label with an enum.
+            schema = copy.deepcopy(schema)
+            review_mode = schema["properties"]["review_mode"]
+            review_mode.pop("const", None)
+            review_mode["enum"] = ["defect_detection"]
         schema_bytes = len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
         def send(model):
             def create():

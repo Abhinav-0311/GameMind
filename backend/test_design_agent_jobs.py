@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import uuid
 
+import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -257,12 +258,14 @@ def test_worker_that_lost_its_lease_cannot_overwrite_new_owner(db_session):
     assert persisted.last_error is None
 
 
-def test_terminal_failure_is_bounded_and_visible(db_session, monkeypatch):
+@pytest.mark.parametrize("failed_node,max_attempts", [("plan", 1), ("critique", 3)])
+def test_terminal_failure_is_bounded_and_visible(db_session, monkeypatch, failed_node, max_attempts):
     monkeypatch.setattr(jobs_module, "DesignAgentWorkflow", FailingWorkflow)
     monkeypatch.setattr(jobs_module, "build_design_agent_provider", lambda: object())
     run = _run(db_session, "failure_project")
     job = DesignAgentJobService.enqueue_start(db_session, run)
-    job.max_attempts = 1
+    run.current_node = failed_node
+    job.max_attempts = max_attempts
     db_session.commit()
 
     assert DesignAgentJobService(_factory(db_session)).process_one("worker-failure") is True
@@ -274,6 +277,7 @@ def test_terminal_failure_is_bounded_and_visible(db_session, monkeypatch):
     assert persisted_job.attempts == 1
     assert "hosted provider unavailable" in persisted_job.last_error
     assert persisted_run.status == "failed"
+    assert persisted_run.current_node == failed_node
 
 
 def test_real_graph_rejection_cycle_runs_through_queue_and_reuses_evidence(db_session):

@@ -238,7 +238,10 @@ class DesignAgentJobService:
             job.last_error = error[:4000]
             job.locked_at = None
             job.locked_by = None
-            if job.attempts < job.max_attempts:
+            # A failed critique leaves a saved draft at a critique-only checkpoint.
+            # Replaying the start would spend quota generating a draft we already have.
+            critique_failed = job.operation == "start" and run is not None and run.current_node == "critique"
+            if job.attempts < job.max_attempts and not critique_failed:
                 job.status = "pending"
                 job.available_at = datetime.now(timezone.utc) + timedelta(
                     seconds=min(30, 2 ** job.attempts)

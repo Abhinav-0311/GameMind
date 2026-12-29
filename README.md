@@ -4,7 +4,7 @@
 
 GameMind helps indie developers turn a game design document (GDD) into a cited quest and NPC dialogue handoff. The dashboard shows the source evidence, lets you revise the draft and approve specific proposals, and exports the approved brief as Markdown.
 
-[Watch the public CyberRakshak demo](https://gamemind-studio.vercel.app/) · [Download its approved brief](frontend/public/demo/cyberrakshak-approved.md)
+[Watch the public CyberRakshak demo](https://gamemind-studio.vercel.app/) · [CyberRakshak approved brief](frontend/public/demo/cyberrakshak-approved.md) · [Frostpeak approved brief](docs/demo/frostpeak-approved.md)
 
 The dashboard MVP was accepted after operator walkthroughs on Frostpeak, CyberRakshak, and Last Seed Ferry. The Windows Unity slice used a separately approved runtime bundle to play PATCH dialogue, reveal quest hints, and complete the CyberRakshak quest at the safe exit. See the [acceptance record](MVP.md#6-dashboard-mvp-release-checklist) and [Unity evidence](MVP.md#8-evidence-ledger).
 
@@ -53,6 +53,8 @@ Stop the dashboard with Ctrl+C and run `docker compose stop` from the repository
 
 ## Use your own Gemini key locally
 
+The verified flow uses your own Google AI Studio key to generate, critique, and download a design brief. The public Vercel demo runs separately and needs no key.
+
 1. Complete the local setup above. From the repository root, generate an encryption key using the backend image.
 
    ```sh
@@ -64,6 +66,7 @@ Stop the dashboard with Ctrl+C and run `docker compose stop` from the repository
    ```dotenv
    AUTH_REQUIRED=true
    DESIGN_AGENT_EXECUTION_MODE=queued
+   DESIGN_AGENT_LOCAL_PLANNER_ENABLED=true
    GEMINI_API_KEY=
    GEMINI_BYOK_ENCRYPTION_KEY=<paste the generated encryption key here>
    GEMINI_DEV_MODEL=gemini-3.5-flash-lite
@@ -76,9 +79,11 @@ Stop the dashboard with Ctrl+C and run `docker compose stop` from the repository
    docker compose --profile agent up -d design-agent-worker
    ```
 
-4. Open [localhost:3000](http://localhost:3000), create a local account, and sign in. Create a workspace for that account. In **Workspace → Your Gemini API key**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Save key**. Saving the key sends no request to Gemini.
+4. Open [localhost:3000](http://localhost:3000), create a local account, and sign in. Create a workspace. In **Workspace → Your Gemini API key**, paste the full key copied from [Google AI Studio](https://aistudio.google.com/apikey) and click **Save key**. Both standard keys and newer `AQ.` authorization keys are accepted. Refresh and confirm that the page says **Your account has a saved key**. GameMind stores it encrypted for your account. Saving it makes no Gemini requests.
 
-5. In **Sources**, load Frostpeak or upload your GDD. In **Design Agent**, select it, request a quest and NPC handoff, and review the consent prompt before starting. Generation, revisions, and critique use the key and quota of the account that started the run. Review the citations and quest logic, approve the draft when it passes review, then download the brief.
+5. In **Sources**, load the Frostpeak demo or upload your GDD. In **Design Agent**, select the indexed source, describe the quest and NPC handoff you want, and select **Design only — defer runtime integration** for a Markdown handoff. Click **Start design run** and review the consent prompt. Generation, revisions, and critique use the key and quota of the account that started the run.
+
+6. In **Review and approval**, compare the quest conditions, rewards, and dialogue with the cited GDD. Request a correction if needed. If a critique fails after saving a draft and **Retry critique** is available, use it to review the saved version. Confirm the proposals you accept, choose **Approve run**, then **Download technical brief**. See the [verified Frostpeak download](docs/demo/frostpeak-approved.md).
 
 Use a synthetic sample or a GDD you are authorized to send to Google. Google applies your account's quota and billing settings. You can replace or remove your key under **Workspace**. A job that already loaded a key can finish.
 

@@ -352,7 +352,12 @@ def test_gemini_schema_reduction_defaults_to_revision_only_without_mutating_full
         assert all(call['response_format'][0]['schema'] == reduced for call in calls)
         assert full == before == design_schemas[node].model_json_schema()
         if node not in {'revise', 'speech_patch'}:
-            assert reduced == full
+            expected = copy.deepcopy(full)
+            if node == 'critique':
+                expected_mode = expected['properties']['review_mode']
+                assert expected_mode.pop('const') == 'defect_detection'
+                expected_mode['enum'] = ['defect_detection']
+            assert reduced == expected
             if node == 'generate_blueprint':
                 assert reduced['$defs']['DraftDialogue']['properties']['stage']['enum'] == [
                     'offer', 'greeting', 'progress', 'completion', 'failed', 'other']

@@ -13,7 +13,7 @@ from app.security import SESSION_COOKIE_NAME, create_access_token, hash_password
 from app.services.auth_rate_limiter import auth_rate_limiter
 from app.services.account_action_service import AccountActionService
 from app.services.email_delivery_service import send_account_link
-from app.services.gemini_credentials import store_gemini_key
+from app.services.gemini_credentials import MAX_GEMINI_KEY_LENGTH, store_gemini_key
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -127,7 +127,7 @@ async def set_gemini_key(
     except ValueError:
         payload = None
     key = payload.get("key") if isinstance(payload, dict) else None
-    if not isinstance(key, str) or len(key) > 256:
+    if not isinstance(key, str) or len(key.strip()) > MAX_GEMINI_KEY_LENGTH:
         raise HTTPException(status_code=422, detail="Enter a Gemini API key.")
     store_gemini_key(user, key)
     db.commit()

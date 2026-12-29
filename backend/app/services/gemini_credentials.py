@@ -7,6 +7,10 @@ from app.config import settings
 from app.models.user import User
 
 
+MAX_GEMINI_KEY_LENGTH = 512
+_GEMINI_KEY_PATTERN = re.compile(r"(?:[A-Za-z0-9_-]{20,160}|AQ\.[A-Za-z0-9_-]{17,509})")
+
+
 def _cipher() -> Fernet:
     secret = settings.GEMINI_BYOK_ENCRYPTION_KEY
     if secret is not None:
@@ -19,8 +23,11 @@ def _cipher() -> Fernet:
 
 def store_gemini_key(user: User, supplied_key: str) -> None:
     key = supplied_key.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{20,160}", key):
-        raise HTTPException(status_code=422, detail="Enter a Gemini API key.")
+    if not _GEMINI_KEY_PATTERN.fullmatch(key):
+        raise HTTPException(
+            status_code=422,
+            detail="Paste the full API key copied from Google AI Studio, including its prefix.",
+        )
     encoded = f"{user.id}:{key}".encode("ascii")
     user.gemini_key_ciphertext = _cipher().encrypt(encoded).decode("ascii")
 
