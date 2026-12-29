@@ -5,8 +5,8 @@ GameMind's local Compose file is for development. Use the separate production de
 ## Prerequisites
 
 - Docker Engine with Docker Compose v2.
-- A domain or reverse proxy that terminates HTTPS in front of the frontend and backend.
-- A private server or reverse proxy that terminates HTTPS. GameMind includes session authentication and project roles, but it is not yet a self-service public SaaS.
+- A host that can keep the API, Chroma, PostgreSQL, and the Design Agent worker running.
+- A reverse proxy that terminates HTTPS and same-site dashboard and API origins for session cookies. GameMind includes session authentication and project roles, but has only been accepted as an operator-verified MVP.
 
 ## First deployment
 
@@ -29,7 +29,7 @@ GameMind's local Compose file is for development. Use the separate production de
 
 ## Enabling accounts on an existing workspace
 
-1. Deploy with `AUTH_REQUIRED=false` once, then register the first owner through `/login`.
+1. Keep `AUTH_REQUIRED=true` in production. Register and verify the intended owner's account through `/login`.
 2. Set `BOOTSTRAP_ADMIN_EMAIL` to that exact email and run:
 
    ```bash
@@ -37,7 +37,7 @@ GameMind's local Compose file is for development. Use the separate production de
      python -m app.scripts.bootstrap_owner
    ```
 
-3. Confirm the command reports the expected number of unowned workspaces, then set `AUTH_REQUIRED=true` and redeploy.
+3. Confirm the command reports the expected number of claimed workspaces. Sign in as the owner and verify access to those workspaces.
 
 The command is idempotent: it assigns only workspaces without any membership and never replaces an existing owner.
 

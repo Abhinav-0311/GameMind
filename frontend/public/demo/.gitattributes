@@ -1,0 +1,2 @@
+# Keep the archived download byte-for-byte, including Markdown hard breaks.
+cyberrakshak-approved.md -text whitespace=-blank-at-eol
