@@ -8,6 +8,8 @@ from app.design_agent.provider import DesignAgentProvider, MockDesignAgentProvid
 
 
 def effective_provider_name(app_settings: Settings = settings) -> str:
+    if app_settings.GEMINI_BYOK_ENCRYPTION_KEY is not None:
+        return "gemini"
     if app_settings.LLM_PROFILE == "test":
         return "mock"
     if app_settings.LLM_PROFILE in {"dev", "showcase"}:
@@ -17,8 +19,14 @@ def effective_provider_name(app_settings: Settings = settings) -> str:
 
 def build_design_agent_provider(
     app_settings: Settings = settings,
+    *,
+    gemini_key: str | None = None,
 ) -> DesignAgentProvider:
     """Build the configured provider without weakening the local default."""
+    if app_settings.GEMINI_BYOK_ENCRYPTION_KEY is not None:
+        from app.design_agent.gemini_provider import GeminiProvider, GeminiDesignAgentProvider
+        run_settings = app_settings.model_copy(update={"LLM_PROFILE": "dev", "GEMINI_API_KEY": gemini_key})
+        return GeminiDesignAgentProvider(llm_provider=GeminiProvider(run_settings))
 
     provider_name = effective_provider_name(app_settings)
     if provider_name == "mock":
@@ -53,6 +61,18 @@ def build_design_agent_provider(
 
 
 def validate_llm_startup(app_settings: Settings = settings) -> None:
+    if app_settings.GEMINI_BYOK_ENCRYPTION_KEY is not None:
+        if not app_settings.AUTH_REQUIRED or app_settings.DESIGN_AGENT_EXECUTION_MODE != "queued":
+            raise RuntimeError("Gemini BYOK requires authenticated accounts and queued Design Agent jobs.")
+        if app_settings.GEMINI_API_KEY:
+            raise RuntimeError("Remove the server Gemini key before enabling Gemini BYOK.")
+        from cryptography.fernet import Fernet
+        try:
+            Fernet(app_settings.GEMINI_BYOK_ENCRYPTION_KEY.get_secret_value().encode("ascii"))
+        except ValueError:
+            raise RuntimeError("Gemini BYOK needs a valid Fernet encryption key.") from None
+        build_design_agent_provider(app_settings)
+        return
     if app_settings.LLM_PROFILE in {"dev", "showcase"}:
         from app.design_agent.gemini_provider import GeminiProvider
         provider = GeminiProvider(app_settings)

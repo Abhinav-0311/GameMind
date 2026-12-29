@@ -15,6 +15,8 @@ from app.design_agent.contracts import ResumeDecision
 from app.design_agent.provider_factory import build_design_agent_provider
 from app.design_agent.workflow import DesignAgentWorkflow
 from app.models.design_agent import DesignAgentJob, DesignAgentRun
+from app.models.user import ProjectMembership, User
+from app.services.gemini_credentials import read_gemini_key
 
 
 logger = logging.getLogger("gamemind.design_agent_jobs")
@@ -126,16 +128,7 @@ class DesignAgentJobService:
             payload = dict(job.payload or {})
             run_id = run.id
             worker_id = job.locked_by
-
-        workflow = (
-            self.workflow_factory(self.session_factory)
-            if self.workflow_factory
-            else DesignAgentWorkflow(
-                database_url=settings.DATABASE_URL,
-                session_factory=self.session_factory,
-                provider=build_design_agent_provider(),
-            )
-        )
+            byok = (run.model_config or {}).get("gemini_byok") is True
         heartbeat_stop = Event()
         heartbeat = Thread(
             target=self._heartbeat,
@@ -144,7 +137,25 @@ class DesignAgentJobService:
         )
         heartbeat.start()
         resumed = None
+        provider = None
+        gemini_key = None
         try:
+            if self.workflow_factory:
+                workflow = self.workflow_factory(self.session_factory)
+            else:
+                if byok and (operation != "resume" or payload.get("decision") != "approve"):
+                    gemini_key = self._gemini_key_for_run(run_id)
+                if byok:
+                    if settings.GEMINI_BYOK_ENCRYPTION_KEY is None:
+                        raise ValueError("Gemini BYOK is disabled.")
+                    provider = build_design_agent_provider(gemini_key=gemini_key)
+                elif settings.GEMINI_BYOK_ENCRYPTION_KEY is not None:
+                    provider = build_design_agent_provider(settings.model_copy(update={"GEMINI_BYOK_ENCRYPTION_KEY": None}))
+                else:
+                    provider = build_design_agent_provider()
+                workflow = DesignAgentWorkflow(
+                    database_url=settings.DATABASE_URL, session_factory=self.session_factory, provider=provider
+                )
             if operation == "start":
                 with self.session_factory() as db:
                     run = db.get(DesignAgentRun, run_id)
@@ -156,11 +167,16 @@ class DesignAgentJobService:
             else:
                 raise ValueError(f"Unsupported design-agent job operation: {operation}")
         except Exception as error:
-            self._record_failure(job_id, worker_id, str(error))
+            message = str(error)
+            if gemini_key:
+                message = message.replace(gemini_key, "[redacted]")
+            self._record_failure(job_id, worker_id, message)
             return
         finally:
             heartbeat_stop.set()
             heartbeat.join(timeout=2)
+            if byok and provider is not None:
+                provider.llm_provider.close()
 
         with self.session_factory() as db:
             job = db.query(DesignAgentJob).filter(
@@ -194,6 +210,19 @@ class DesignAgentJobService:
                     return
                 job.locked_at = datetime.now(timezone.utc)
                 db.commit()
+
+    def _gemini_key_for_run(self, run_id: UUID) -> str:
+        with self.session_factory() as db:
+            run = db.get(DesignAgentRun, run_id)
+            owner = db.get(User, run.created_by_user_id) if run and run.created_by_user_id else None
+            membership = db.query(ProjectMembership).filter_by(
+                user_id=owner.id, game_project_id=run.game_project_id
+            ).first() if owner else None
+            if not owner or not owner.is_active or not membership or membership.role not in {"owner", "editor"}:
+                raise ValueError("The Gemini account no longer has access to this workspace.")
+            if settings.require_email_verification and not owner.email_verified:
+                raise ValueError("The Gemini account needs a verified email.")
+            return read_gemini_key(owner)
 
     def _record_failure(self, job_id: UUID, worker_id: str | None, error: str) -> None:
         with self.session_factory() as db:

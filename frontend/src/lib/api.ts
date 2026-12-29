@@ -18,6 +18,8 @@ export interface AuthUser {
 export interface AuthSession {
   auth_required: boolean;
   user: AuthUser | null;
+  gemini_byok_enabled?: boolean;
+  gemini_key_configured?: boolean;
 }
 
 export interface WorkspaceMember {
@@ -546,6 +548,18 @@ export interface DesignAgentEvaluation {
 }
 
 export const api = {
+  async updateGeminiKey(key: string | null): Promise<void> {
+    const res = await globalThis.fetch(`${API_BASE_URL}/api/v1/auth/gemini-key`, {
+      method: key === null ? "DELETE" : "PUT",
+      credentials: "include",
+      ...(key === null ? {} : {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      }),
+    });
+    if (!res.ok) throw new ApiRequestError(await responseErrorMessage(res, "Could not update your Gemini key."), res.status);
+  },
+
   async getAuthSession(): Promise<AuthSession> {
     const res = await globalThis.fetch(`${API_BASE_URL}/api/v1/auth/session`, { credentials: "include" });
     if (res.status === 401) return { auth_required: true, user: null };

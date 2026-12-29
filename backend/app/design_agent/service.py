@@ -10,6 +10,7 @@ from app.database import SessionLocal
 from app.design_agent.contracts import ResumeDecision
 from app.design_agent.jobs import DesignAgentJobService
 from app.design_agent.provider_factory import build_design_agent_provider
+from app.services.gemini_credentials import read_gemini_key
 from app.design_agent.llm_provider import NvidiaProviderError
 from app.design_agent.grounding import OFFLINE_REVISION_UNAVAILABLE
 from app.design_agent.schemas import (
@@ -177,12 +178,17 @@ class DesignAgentService:
                 detail=f"A governed review is already active for this GDD ({existing_run.id}).",
             )
 
+        byok = settings.GEMINI_BYOK_ENCRYPTION_KEY is not None
+        if byok and current_user is None:
+            raise HTTPException(status_code=401, detail="Sign in to start a Gemini run.")
         provider = self.workflow.provider if self._workflow is not None else build_design_agent_provider()
         if provider.name in {"nvidia", "gemini"} and not payload.hosted_provider_consent:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Explicit consent is required before selected evidence is sent to the configured hosted provider.",
             )
+        if byok:
+            read_gemini_key(current_user)
         if provider.name == "gemini":
             primary = getattr(provider, "primary", provider)
             try:
@@ -206,6 +212,7 @@ class DesignAgentService:
             model_config={
                 "phase": "phase_8",
                 **provider_config,
+                **({"gemini_byok": True} if byok else {}),
                 **({"local_planner": True} if local_planner else {}),
                 "hosted_provider_consent": provider.name in {"nvidia", "gemini"},
                 "consented_document_ids": document_id_values if provider.name in {"nvidia", "gemini"} else [],
@@ -299,6 +306,7 @@ class DesignAgentService:
                 or db.query(DesignAgentJob).filter(DesignAgentJob.run_id == run_id,
                     DesignAgentJob.status.in_(("pending", "running"))).first()):
             raise HTTPException(status_code=409, detail="Refresh the run; only its exact failed critique and current unreviewed draft can be retried.")
+        self._require_byok_owner(run, current_user)
         if self.workflow.provider.name != run.provider_name:
             raise HTTPException(status_code=409, detail="The configured provider changed. Start a new run with fresh provider consent.")
         if run.provider_name in {"nvidia", "gemini"} and (not payload.hosted_provider_consent
@@ -350,6 +358,8 @@ class DesignAgentService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"This run cannot be reviewed while its status is '{run.status}'.",
             )
+        if decision in {"reject", "request_correction"}:
+            self._require_byok_owner(run, current_user)
         if decision != 'request_correction' and db.query(DesignAgentNodeExecution.id).filter(
                 DesignAgentNodeExecution.run_id == run.id,
                 DesignAgentNodeExecution.node_name == 'correction_request',
@@ -464,6 +474,7 @@ class DesignAgentService:
             db.commit()
             db.refresh(run)
             return self._response(db, run)
+
         if decision == 'request_correction':
             db.commit()
         try:
@@ -505,6 +516,14 @@ class DesignAgentService:
                 + ("Failed revision limit reached; start a new run with fresh consent." if failures >= limit
                    else "Inspect the failed revision in the trace before trying again."))
         return self._response(db, self._get_run(db, run_id, game_project_id))
+
+    @staticmethod
+    def _require_byok_owner(run: DesignAgentRun, current_user: User | None) -> None:
+        if not (run.model_config or {}).get("gemini_byok"):
+            return
+        if current_user is None or current_user.id != run.created_by_user_id:
+            raise HTTPException(status_code=403, detail="Only the account that started this run can request further Gemini work.")
+        read_gemini_key(current_user)
 
     @staticmethod
     def _failure_status(db, run, default, *, node_name=None):

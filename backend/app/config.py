@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Locate the project root (.env directory) relative to this file
@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     # Unset preserves explicit legacy NVIDIA selection; otherwise local/mock is the default.
     LLM_PROFILE: Literal["test", "dev", "showcase"] | None = None
     GEMINI_API_KEY: str | None = None
+    GEMINI_BYOK_ENCRYPTION_KEY: SecretStr | None = None
     GEMINI_DEV_MODEL: str = ""
     GEMINI_SHOWCASE_MODEL: str = ""
     GEMINI_TIMEOUT_SECONDS: float = 30.0
@@ -70,6 +71,11 @@ class Settings(BaseSettings):
     NVIDIA_RETRY_BACKOFF_SECONDS: float = 0.5
     NVIDIA_REPAIR_ENABLED: bool = True
     CORS_ORIGINS: str = "http://localhost:3000"
+
+    @field_validator("GEMINI_BYOK_ENCRYPTION_KEY", mode="before")
+    @classmethod
+    def empty_byok_key(cls, key):
+        return None if key == "" else key
 
     @property
     def cors_origins(self) -> list[str]:

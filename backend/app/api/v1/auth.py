@@ -13,6 +13,7 @@ from app.security import SESSION_COOKIE_NAME, create_access_token, hash_password
 from app.services.auth_rate_limiter import auth_rate_limiter
 from app.services.account_action_service import AccountActionService
 from app.services.email_delivery_service import send_account_link
+from app.services.gemini_credentials import store_gemini_key
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -97,8 +98,50 @@ def logout(response: Response):
 
 
 @router.get("/session", response_model=AuthSessionResponse)
-def session(current_user: User | None = Depends(get_current_user)):
-    return AuthSessionResponse(auth_required=settings.AUTH_REQUIRED, user=current_user)
+def session(response: Response, current_user: User | None = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    enabled = settings.GEMINI_BYOK_ENCRYPTION_KEY is not None
+    return AuthSessionResponse(
+        auth_required=settings.AUTH_REQUIRED, user=current_user, gemini_byok_enabled=enabled,
+        gemini_key_configured=bool(enabled and current_user and current_user.gemini_key_ciphertext),
+    )
+
+
+def _gemini_account(current_user: User | None) -> User:
+    if settings.GEMINI_BYOK_ENCRYPTION_KEY is None:
+        raise HTTPException(status_code=404, detail="Gemini BYOK is disabled.")
+    if current_user is None:
+        raise HTTPException(status_code=401, detail="Sign in to manage your Gemini key.")
+    return current_user
+
+
+@router.put("/gemini-key", status_code=204)
+async def set_gemini_key(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_current_user),
+):
+    user = _gemini_account(current_user)
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
+    key = payload.get("key") if isinstance(payload, dict) else None
+    if not isinstance(key, str) or len(key) > 256:
+        raise HTTPException(status_code=422, detail="Enter a Gemini API key.")
+    store_gemini_key(user, key)
+    db.commit()
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/gemini-key", status_code=204)
+def delete_gemini_key(
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_current_user),
+):
+    _gemini_account(current_user).gemini_key_ciphertext = None
+    db.commit()
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/email-verification/request", status_code=status.HTTP_202_ACCEPTED)

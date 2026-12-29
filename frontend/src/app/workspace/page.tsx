@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api, getActiveProjectId, requestFailureMessage, subscribeToProjectChange, type WorkspaceMember } from "@/lib/api";
+import GeminiKeySettings from "@/components/GeminiKeySettings";
 
 const roleDescription = {
   owner: "Full workspace control",
@@ -27,6 +28,7 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
   const [isInviting, setIsInviting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [currentEmail, setCurrentEmail] = useState<string | null>(null);
+  const [geminiKeyConfigured, setGeminiKeyConfigured] = useState<boolean | null>(null);
   const [isAnonymousLocalMode, setIsAnonymousLocalMode] = useState(false);
 
   useEffect(() => {
@@ -37,6 +39,7 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
       if (!active) return;
 
       setCurrentEmail(session.user?.email ?? null);
+      setGeminiKeyConfigured(session.user && session.gemini_byok_enabled ? Boolean(session.gemini_key_configured) : null);
       if (!session.user) {
         setMembers([]);
         setIsAnonymousLocalMode(!session.auth_required);
@@ -92,6 +95,10 @@ function WorkspaceContent({ projectId }: { projectId: string }) {
         </p>
       </header>
 
+      {geminiKeyConfigured !== null && <GeminiKeySettings
+        configured={geminiKeyConfigured}
+        onChange={setGeminiKeyConfigured}
+      />}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section className="panel overflow-hidden rounded-3xl" aria-labelledby="members-heading">
           <div className="border-b border-[var(--border)] px-6 py-5">

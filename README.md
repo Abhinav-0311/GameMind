@@ -10,7 +10,7 @@ The dashboard MVP was accepted after operator walkthroughs on Frostpeak, CyberRa
 
 ## Run locally
 
-You need Git, Docker with Compose, and Node.js 20.9 or later.
+You need Git, Docker with Compose, and Node.js 20.9 or later. The public demo works without a key. To generate your own handoff, use your key in a local installation.
 
 1. Clone the repository and create the local environment file.
 
@@ -49,11 +49,38 @@ You need Git, Docker with Compose, and Node.js 20.9 or later.
 
 4. Open [localhost:3000](http://localhost:3000). Create a workspace, open **Sources**, and choose **Load Frostpeak demo** or upload a Markdown, TXT, or searchable PDF GDD. Review the indexed source and its unanswered decisions. The key-free profile supports this inspection without a hosted generation request.
 
-5. For hosted generation in your own local installation, set `LLM_PROFILE=dev` and `GEMINI_API_KEY` in the root `.env`. Check that `GEMINI_DEV_MODEL` is available to your account, then run `docker compose up -d backend`. Keep the key on the backend. Startup may use a budgeted model verification request.
-
-6. Open **Design Agent**, choose the indexed GDD, and request one concrete quest and NPC handoff. Read the hosted data-sharing consent before starting. Review the GDD citations and quest logic, revise issues, approve the reviewed draft when the checks allow it, and download the brief. Automated critique can miss source discrepancies. Use a synthetic sample or a GDD you're authorized to send to the provider.
-
 Stop the dashboard with Ctrl+C and run `docker compose stop` from the repository root. That keeps your local workspaces.
+
+## Use your own Gemini key locally
+
+1. Complete the local setup above. From the repository root, generate an encryption key using the backend image.
+
+   ```sh
+   docker compose run --rm --no-deps backend python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+2. Update these settings in the root `.env` and keep the generated encryption key private. Keep the same encryption key across restarts so the app can read saved credentials. Use a model available to your Gemini account.
+
+   ```dotenv
+   AUTH_REQUIRED=true
+   DESIGN_AGENT_EXECUTION_MODE=queued
+   GEMINI_API_KEY=
+   GEMINI_BYOK_ENCRYPTION_KEY=<paste the generated encryption key here>
+   GEMINI_DEV_MODEL=gemini-3.5-flash-lite
+   ```
+
+3. Apply the configuration. Wait for [API readiness](http://localhost:8000/ready) before starting the worker, so migrations have finished.
+
+   ```sh
+   docker compose up -d --build backend
+   docker compose --profile agent up -d design-agent-worker
+   ```
+
+4. Open [localhost:3000](http://localhost:3000), create a local account, and sign in. Create a workspace for that account. In **Workspace → Your Gemini API key**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Save key**. Saving the key sends no request to Gemini.
+
+5. In **Sources**, load Frostpeak or upload your GDD. In **Design Agent**, select it, request a quest and NPC handoff, and review the consent prompt before starting. Generation, revisions, and critique use the key and quota of the account that started the run. Review the citations and quest logic, approve the draft when it passes review, then download the brief.
+
+Use a synthetic sample or a GDD you are authorized to send to Google. Google applies your account's quota and billing settings. You can replace or remove your key under **Workspace**. A job that already loaded a key can finish.
 
 ## Run the Unity proof scene
 
@@ -72,7 +99,7 @@ A Vercel deployment without `NEXT_PUBLIC_API_URL` displays the recorded public d
 2. Set `NEXT_PUBLIC_API_URL` in Vercel to the public API origin, and include the dashboard origin in the backend's `CORS_ORIGINS`. Use same-site HTTPS origins or a same-origin proxy so the browser can send the session cookie.
 3. Verify API readiness and a disposable account's sign-in, workspace isolation, upload, and an approved export before sharing the full dashboard.
 
-A provider key in the current app belongs to the server installation. The dashboard does not yet accept individual visitors' API keys. Gemini is the verified hosted Design Agent path. NVIDIA is a separate server-configured adapter. Groq needs a provider adapter and contract verification.
+The public demo can be viewed without an account. The Gemini key workflow above is for the local installation.
 
 ## Project references
 

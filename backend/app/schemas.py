@@ -193,6 +193,8 @@ class AuthUserResponse(BaseModel):
 class AuthSessionResponse(BaseModel):
     auth_required: bool
     user: Optional[AuthUserResponse] = None
+    gemini_byok_enabled: bool = False
+    gemini_key_configured: bool = False
 
 
 class EmailRequest(BaseModel):

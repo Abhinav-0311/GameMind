@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import uuid
 
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
@@ -11,6 +14,9 @@ from app.design_agent.jobs import DesignAgentJobService
 from app.design_agent.provider import MockDesignAgentProvider
 from app.design_agent.workflow import DesignAgentWorkflow
 from app.models.design_agent import DesignAgentArtifact, DesignAgentJob, DesignAgentRun
+from app.models.project import GameProject
+from app.models.user import ProjectMembership, User
+from app.services.gemini_credentials import store_gemini_key
 from main import app
 from test_design_agent_workflow import CountingRAG, create_source
 
@@ -76,6 +82,56 @@ def test_worker_claims_and_completes_start_job(db_session, monkeypatch):
     assert persisted_job.attempts == 1
     assert persisted_job.locked_by is None
     assert persisted_run.status == "awaiting_review"
+
+
+def test_byok_worker_loads_only_the_run_owners_current_key(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_BYOK_ENCRYPTION_KEY", SecretStr(Fernet.generate_key().decode()))
+    monkeypatch.setattr(jobs_module, "DesignAgentWorkflow", SuccessfulWorkflow)
+    supplied = []
+
+    def capture_provider(*, gemini_key):
+        supplied.append(gemini_key)
+        return SimpleNamespace(llm_provider=SimpleNamespace(close=lambda: None))
+
+    monkeypatch.setattr(jobs_module, "build_design_agent_provider", capture_provider)
+    project_id = f"byok_{uuid.uuid4().hex[:8]}"
+    db_session.add(GameProject(id=project_id, name="BYOK worker test"))
+    first = User(email=f"{project_id}-first@example.test", password_hash="unused-in-worker-test")
+    second = User(email=f"{project_id}-second@example.test", password_hash="unused-in-worker-test")
+    db_session.add_all([first, second])
+    db_session.flush()
+    keys = ["fixture_first_" + "a" * 24, "fixture_second_" + "b" * 24]
+    for user, key in zip((first, second), keys):
+        store_gemini_key(user, key)
+        db_session.add(ProjectMembership(user_id=user.id, game_project_id=project_id, role="editor"))
+    db_session.commit()
+
+    worker = DesignAgentJobService(_factory(db_session))
+    for user in (first, second):
+        run = _run(db_session, project_id)
+        run.created_by_user_id = user.id
+        run.provider_name = "gemini"
+        run.model_config = {"gemini_byok": True}
+        job = DesignAgentJobService.enqueue_start(db_session, run)
+        db_session.commit()
+        assert worker.process_one("byok-worker")
+        db_session.refresh(job)
+        assert job.status == "succeeded"
+        assert not job.payload
+    assert supplied == keys
+
+    run = _run(db_session, project_id)
+    run.created_by_user_id = first.id
+    run.provider_name = "gemini"
+    run.model_config = {"gemini_byok": True}
+    job = DesignAgentJobService.enqueue_start(db_session, run)
+    job.max_attempts = 1
+    first.gemini_key_ciphertext = None
+    db_session.commit()
+    assert worker.process_one("byok-worker")
+    db_session.refresh(job)
+    assert job.status == "failed"
+    assert supplied == keys
 
 
 def test_run_creation_transactionally_enqueues_in_queued_mode(db_session, monkeypatch):

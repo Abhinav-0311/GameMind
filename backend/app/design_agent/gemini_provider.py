@@ -78,6 +78,7 @@ class GeminiProvider(NvidiaProvider):
             for node, config in NODE_MODEL_CONFIG.items()
         }
         self._key_reader = lambda _: app_settings.GEMINI_API_KEY
+        self.using_visitor_key = app_settings.GEMINI_BYOK_ENCRYPTION_KEY is not None
         self.timeout_seconds = app_settings.GEMINI_TIMEOUT_SECONDS
         self.schema_reduction_nodes = app_settings.GEMINI_SCHEMA_REDUCTION_NODES
         self.revise_keep_literals_max_bytes = app_settings.GEMINI_REVISE_KEEP_LITERALS_MAX_BYTES
@@ -174,10 +175,15 @@ class GeminiProvider(NvidiaProvider):
                                 for item in (error, error.__cause__))
                 details = self._error_details(error)
                 if status in {401, 403} or status == 400 and any(item.get("reason") == "API_KEY_INVALID" for item in details):
-                    raise NvidiaProviderError("Gemini authentication failed: check GEMINI_API_KEY and its API permissions; no retry.",
+                    credential = "your saved key in Workspace" if self.using_visitor_key else "GEMINI_API_KEY"
+                    raise NvidiaProviderError(f"Gemini authentication failed. Check {credential} and its API permissions.",
                         code="authentication_error", attempts=attempt,
                         diagnostics={"http_status": status, "degraded": True, "stop_run": True}) from None
                 if status == 429:
+                    if self.using_visitor_key:
+                        raise NvidiaProviderError("The Gemini quota for your key was reached. Check its limits before retrying.",
+                            code="provider_rate_limited", attempts=attempt,
+                            diagnostics={"http_status": 429, "degraded": True, "stop_run": True}) from None
                     if rate_retried:
                         self.budget.exhaust(model)
                         raise NvidiaProviderError(f"Gemini model '{model}' exhausted for the Pacific day after two 429 responses; run degraded.",
