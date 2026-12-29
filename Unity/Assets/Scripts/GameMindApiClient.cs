@@ -39,6 +39,21 @@ namespace GameMind
         }
 
         [Serializable]
+        private class UpdateQuestRequest
+        {
+            public string quest_id;
+            public string player_id;
+            public int objective_index;
+            public int increment_amount = 1;
+        }
+
+        [Serializable]
+        private class QuestProgressList
+        {
+            public QuestProgressResponse[] items;
+        }
+
+        [Serializable]
         private class GenerateHintRequest
         {
             public string quest_id;
@@ -218,50 +233,77 @@ namespace GameMind
             }
         }
 
+        public IEnumerator GetQuestProgress(string questId, Action<QuestProgressResponse> onSuccess, Action<ErrorEnvelope> onError)
+        {
+            string playerId = UnityWebRequest.EscapeURL(defaultPlayerId);
+            string url = $"{GameMindConfig.ApiBaseUrl}/api/v1/quests/progress?player_id={playerId}";
+            using (UnityWebRequest request = UnityWebRequest.Get(url))
+            {
+                yield return SendProgressRequest(request, json =>
+                {
+                    // JsonUtility requires an object at the root of a JSON response.
+                    var progress = JsonUtility.FromJson<QuestProgressList>("{\"items\":" + json + "}");
+                    return Array.Find(progress.items, entry => entry.quest_id == questId);
+                }, onSuccess, onError);
+            }
+        }
+
         public IEnumerator AcceptQuest(string questId, Action<QuestProgressResponse> onSuccess, Action<ErrorEnvelope> onError)
         {
-            string url = $"{GameMindConfig.ApiBaseUrl}/api/v1/quests/progress";
-            string jsonPayload = JsonUtility.ToJson(new AcceptQuestRequest
-            {
-                quest_id = questId,
-                player_id = defaultPlayerId
-            });
+            var payload = new AcceptQuestRequest { quest_id = questId, player_id = defaultPlayerId };
+            return PostQuestProgress("progress", JsonUtility.ToJson(payload), onSuccess, onError);
+        }
 
+        public IEnumerator ReachQuestObjective(string questId, int objectiveIndex, Action<QuestProgressResponse> onSuccess, Action<ErrorEnvelope> onError)
+        {
+            var payload = new UpdateQuestRequest
+            {
+                quest_id = questId, player_id = defaultPlayerId, objective_index = objectiveIndex
+            };
+            return PostQuestProgress("progress/update", JsonUtility.ToJson(payload), onSuccess, onError);
+        }
+
+        private IEnumerator PostQuestProgress(string path, string jsonPayload, Action<QuestProgressResponse> onSuccess, Action<ErrorEnvelope> onError)
+        {
+            string url = $"{GameMindConfig.ApiBaseUrl}/api/v1/quests/{path}";
             using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
             {
                 byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonPayload);
                 request.uploadHandler = new UploadHandlerRaw(bodyRaw);
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.SetRequestHeader("Content-Type", "application/json");
-                request.SetRequestHeader("X-Game-Project-ID", defaultProjectId);
-                request.SetRequestHeader("X-Player-ID", defaultPlayerId);
-                request.timeout = GameMindConfig.TimeoutSeconds;
-
-                yield return request.SendWebRequest();
-
-                if (request.result == UnityWebRequest.Result.ConnectionError || request.result == UnityWebRequest.Result.ProtocolError)
-                {
-                    HandleError(request, onError);
-                }
-                else
-                {
-                    try
-                    {
-                        string responseText = request.downloadHandler.text;
-                        QuestProgressResponse response = JsonUtility.FromJson<QuestProgressResponse>(responseText);
-                        onSuccess?.Invoke(response);
-                    }
-                    catch (Exception ex)
-                    {
-                        ErrorEnvelope parsingError = new ErrorEnvelope
-                        {
-                            api_version = GameMindConfig.ApiVersion,
-                            error = new ErrorDetail { code = "PARSING_ERROR", message = $"Failed to parse response: {ex.Message}" }
-                        };
-                        onError?.Invoke(parsingError);
-                    }
-                }
+                yield return SendProgressRequest(request, JsonUtility.FromJson<QuestProgressResponse>, onSuccess, onError);
             }
+        }
+
+        private IEnumerator SendProgressRequest(UnityWebRequest request, Func<string, QuestProgressResponse> parse,
+            Action<QuestProgressResponse> onSuccess, Action<ErrorEnvelope> onError)
+        {
+            request.SetRequestHeader("X-Game-Project-ID", defaultProjectId);
+            request.SetRequestHeader("X-Player-ID", defaultPlayerId);
+            request.timeout = GameMindConfig.TimeoutSeconds;
+            yield return request.SendWebRequest();
+            if (request.result != UnityWebRequest.Result.Success)
+            {
+                HandleError(request, onError);
+                yield break;
+            }
+
+            QuestProgressResponse progress;
+            try
+            {
+                progress = parse(request.downloadHandler.text);
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke(new ErrorEnvelope
+                {
+                    api_version = GameMindConfig.ApiVersion,
+                    error = new ErrorDetail { code = "PARSING_ERROR", message = $"Failed to parse response: {ex.Message}" }
+                });
+                yield break;
+            }
+            onSuccess?.Invoke(progress);
         }
 
         public IEnumerator GenerateHint(string questId, int hintLevel, Action<HintResponse> onSuccess, Action<ErrorEnvelope> onError)

@@ -11,6 +11,7 @@ namespace GameMind
     {
         [SerializeField] private bool useLatestRuntimeBundle = true;
         [SerializeField] private string targetBlueprintId = "00000000-0000-0000-0000-000000000000";
+        [SerializeField] private Shader stageShader;
 
         private static readonly Color Surface = new Color(0.025f, 0.03f, 0.034f, 0.96f);
         private static readonly Color SurfaceSoft = new Color(0.055f, 0.06f, 0.066f, 0.94f);
@@ -27,12 +28,24 @@ namespace GameMind
         private static readonly Color StageOre = new Color(0.30f, 0.78f, 0.92f, 1f);
         private static readonly Color StageFlag = new Color(0.25f, 0.90f, 0.52f, 1f);
         private static readonly Color StageAccent = new Color(0.30f, 0.58f, 0.64f, 1f);
+        private const string SafeExitTarget = "phishing-office-safe-exit";
+        private const float ExitLaneX = -1.5f;
+        private const float ExitLaneEnd = 1.5f;
+        private const float MoveStep = 0.75f;
 
         private readonly List<NpcProfileDto> materializedNpcs = new List<NpcProfileDto>();
         private readonly List<QuestDto> materializedQuests = new List<QuestDto>();
         private readonly List<ApprovedRuntimeNpcArtifactDto> approvedNpcs = new List<ApprovedRuntimeNpcArtifactDto>();
 
         private string activeQuestId = "";
+        private string questStatus;
+        private bool loadingRuntime;
+        private bool writingProgress;
+        private QuestObjectiveDto safeExitObjective;
+        private GameObject safeExitCourse;
+        private Transform playerMarker;
+        private GameObject frostpeakSet;
+        private Text routeInstructions;
         private int currentHintLevel = 1;
 
         private GameObject emptyStatePanel;
@@ -54,6 +67,7 @@ namespace GameMind
         private Button closeDialogueButton;
 
         private GameObject questPanel;
+        private Text questLabelText;
         private Text questTitleText;
         private Text questDescText;
         private Button acceptQuestButton;
@@ -65,6 +79,7 @@ namespace GameMind
         private Text requestHintButtonText;
 
         private NpcInteractionController eldrinController;
+        private Material stageMaterial;
 
         private void Start()
         {
@@ -76,6 +91,11 @@ namespace GameMind
 
             CreateCanvasUI();
             StartCoroutine(ConnectToBackend());
+        }
+
+        private void OnDestroy()
+        {
+            if (stageMaterial != null) Destroy(stageMaterial);
         }
 
         private void Update()
@@ -104,10 +124,26 @@ namespace GameMind
             {
                 RequestHint();
             }
+
+            if (!loadingRuntime && !writingProgress && !string.IsNullOrEmpty(activeQuestId) &&
+                safeExitObjective != null && playerMarker != null && !dialoguePanel.activeSelf)
+            {
+                MovePlayer();
+            }
         }
 
         private IEnumerator ConnectToBackend()
         {
+            if (loadingRuntime || writingProgress) yield break;
+            loadingRuntime = true;
+            activeQuestId = "";
+            questStatus = null;
+            currentHintLevel = 1;
+            interactButton.gameObject.SetActive(false);
+            questPanel.SetActive(false);
+            hintPanel.SetActive(false);
+            routeInstructions.gameObject.SetActive(false);
+            CloseDialogue();
             SetStatus("Connecting", Warning);
             if (retryButton != null)
             {
@@ -128,6 +164,7 @@ namespace GameMind
                     "Unity client is not configured",
                     "Add GameMindApiClient to the GameMindManager object, then press Play again."
                 );
+                loadingRuntime = false;
                 yield break;
             }
 
@@ -136,6 +173,13 @@ namespace GameMind
                 OnBundleLoaded,
                 OnBundleError
             );
+            if (!string.IsNullOrEmpty(activeQuestId))
+            {
+                yield return GameMindApiClient.Instance.GetQuestProgress(activeQuestId,
+                    progress => ShowQuestProgress(progress), OnBundleError);
+            }
+            loadingRuntime = false;
+            SetRetryEnabled(true);
         }
 
         private void OnBundleLoaded(BlueprintRuntimeBundleResponse bundle)
@@ -153,6 +197,11 @@ namespace GameMind
                     approvedNpcs.AddRange(bundle.approved_design.npcs);
                 }
             }
+
+            QuestDto quest = materializedQuests.Count > 0 ? materializedQuests[0] : null;
+            safeExitObjective = quest?.objectives?.Find(objective =>
+                objective.target_type == "reach" && objective.target_id == SafeExitTarget && objective.quantity_required == 1);
+            ConfigureSafeExitCourse();
 
             if (materializedNpcs.Count == 0 && materializedQuests.Count == 0)
             {
@@ -176,20 +225,12 @@ namespace GameMind
             interactButton.interactable = materializedNpcs.Count > 0;
             interactButtonText.text = materializedNpcs.Count > 0 ? $"Talk to {GetPreferredNpcName()}  T" : "No NPCs loaded";
 
-            if (materializedQuests.Count > 0)
+            if (quest != null)
             {
-                QuestDto quest = materializedQuests[0];
                 activeQuestId = quest.id;
                 questTitleText.text = quest.title;
+                questLabelText.text = "QUEST OFFER";
                 questDescText.text = $"{quest.description}\n\nReward: {quest.gold_reward} gold, {quest.xp_reward} XP";
-                questPanel.SetActive(true);
-                acceptQuestButton.gameObject.SetActive(true);
-                acceptQuestButton.interactable = true;
-                acceptQuestButtonText.text = "Accept quest";
-            }
-            else
-            {
-                questPanel.SetActive(false);
             }
         }
 
@@ -201,6 +242,39 @@ namespace GameMind
             ShowEmptyState("Could not load runtime", message);
             SetRetryEnabled(true);
             Debug.LogError($"[GameMind UI] Connection failed: {message}");
+        }
+
+        private void ShowQuestProgress(QuestProgressResponse progress, bool justAccepted = false)
+        {
+            questStatus = progress?.status;
+            questPanel.SetActive(true);
+            acceptQuestButton.gameObject.SetActive(progress == null);
+            acceptQuestButton.interactable = progress == null;
+            acceptQuestButtonText.text = "Accept quest";
+            hintPanel.SetActive(questStatus == "active");
+
+            switch (questStatus)
+            {
+                case "completed":
+                    questLabelText.text = "QUEST COMPLETE";
+                    SetStatus("Quest completed", Success);
+                    break;
+                case "active":
+                    questLabelText.text = "ACTIVE QUEST";
+                    SetStatus(justAccepted ? "Quest accepted" : "Quest active", Success);
+                    hintText.text = playerMarker == null || safeExitObjective == null
+                        ? "Reveal an approved objective clue when you need help."
+                        : "Tap the arrow keys to reach the green exit. Press H for a clue.";
+                    break;
+                case "failed":
+                    questLabelText.text = "QUEST FAILED";
+                    SetStatus("Quest failed", Danger);
+                    break;
+                default:
+                    questLabelText.text = "QUEST OFFER";
+                    SetStatus("Runtime ready", Success);
+                    break;
+            }
         }
 
         private void OnRuntimeActionError(string actionName, ErrorEnvelope error)
@@ -233,7 +307,7 @@ namespace GameMind
         private bool IsAlreadyAcceptedQuest(ErrorEnvelope error)
         {
             string message = GetErrorMessage(error, "");
-            return message.ToLower().Contains("already accepted") || message.ToLower().Contains("already accepted or completed");
+            return message.Contains("already accepted", System.StringComparison.OrdinalIgnoreCase);
         }
 
         private void InteractWithEldrin()
@@ -272,6 +346,7 @@ namespace GameMind
 
         private void AcceptQuest()
         {
+            if (loadingRuntime || writingProgress) return;
             if (string.IsNullOrEmpty(activeQuestId))
             {
                 SetStatus("No active quest", Warning);
@@ -281,36 +356,44 @@ namespace GameMind
             SetStatus("Accepting quest", Warning);
             acceptQuestButton.interactable = false;
             acceptQuestButtonText.text = "Accepting...";
+            StartCoroutine(AcceptQuestAndRefresh());
+        }
 
-            StartCoroutine(GameMindApiClient.Instance.AcceptQuest(
+        private IEnumerator AcceptQuestAndRefresh()
+        {
+            writingProgress = true;
+            ErrorEnvelope duplicateError = null;
+            yield return GameMindApiClient.Instance.AcceptQuest(
                 activeQuestId,
-                response =>
-                {
-                    SetStatus("Quest accepted", Success);
-                    acceptQuestButton.gameObject.SetActive(false);
-                    hintPanel.SetActive(true);
-                    hintText.text = "Quest accepted. Reveal the next approved objective clue when the player needs help.";
-                },
+                response => ShowQuestProgress(response, justAccepted: true),
                 error =>
                 {
                     if (IsAlreadyAcceptedQuest(error))
                     {
-                        SetStatus("Quest already active", Success);
-                        acceptQuestButton.gameObject.SetActive(false);
-                        hintPanel.SetActive(true);
-                        hintText.text = "Quest is already active for this player. You can reveal the next approved objective clue.";
+                        duplicateError = error;
                         return;
                     }
-
-                    acceptQuestButton.interactable = true;
-                    acceptQuestButtonText.text = "Accept quest";
-                    OnRuntimeActionError("Quest accept", error);
+                    ShowQuestAcceptanceError(error);
                 }
-            ));
+            );
+            if (duplicateError != null)
+            {
+                yield return GameMindApiClient.Instance.GetQuestProgress(activeQuestId,
+                    progress => ShowQuestProgress(progress), ShowQuestAcceptanceError);
+            }
+            writingProgress = false;
+        }
+
+        private void ShowQuestAcceptanceError(ErrorEnvelope error)
+        {
+            acceptQuestButton.interactable = true;
+            acceptQuestButtonText.text = "Accept quest";
+            OnRuntimeActionError("Quest accept", error);
         }
 
         private void RequestHint()
         {
+            if (questStatus != "active" || writingProgress) return;
             if (string.IsNullOrEmpty(activeQuestId))
             {
                 SetStatus("No active quest", Warning);
@@ -422,6 +505,14 @@ namespace GameMind
             CreateHintPanel(canvasObj.transform);
             CreateDialoguePanel(canvasObj.transform);
             CreateKeyboardHint(canvasObj.transform);
+
+            routeInstructions = CreateText("RouteInstructions", canvasObj.transform,
+                "Safe exit\nTap arrow keys to move the blue marker to the green gate", 19, TextPrimary, TextAnchor.UpperLeft);
+            RectTransform routeRect = routeInstructions.rectTransform;
+            routeRect.anchorMin = routeRect.anchorMax = routeRect.pivot = new Vector2(0f, 1f);
+            routeRect.anchoredPosition = new Vector2(32f, -32f);
+            routeRect.sizeDelta = new Vector2(560f, 60f);
+            routeInstructions.gameObject.SetActive(false);
         }
 
         private void CreateStatusBadge(Transform parent)
@@ -525,11 +616,11 @@ namespace GameMind
             rect.anchorMin = new Vector2(1f, 0.5f);
             rect.anchorMax = new Vector2(1f, 0.5f);
             rect.pivot = new Vector2(1f, 0.5f);
-            rect.anchoredPosition = new Vector2(-36f, 24f);
-            rect.sizeDelta = new Vector2(420f, 330f);
+            rect.anchoredPosition = new Vector2(-36f, 76f);
+            rect.sizeDelta = new Vector2(420f, 310f);
 
-            Text label = CreateText("Label", questPanel.transform, "ACTIVE QUEST", 12, Accent, TextAnchor.UpperLeft);
-            SetRect(label.rectTransform, new Vector2(24f, -24f), new Vector2(-48f, 24f), true);
+            questLabelText = CreateText("QuestLabel", questPanel.transform, "QUEST OFFER", 12, Accent, TextAnchor.UpperLeft);
+            SetRect(questLabelText.rectTransform, new Vector2(24f, -24f), new Vector2(-48f, 24f), true);
 
             questTitleText = CreateText("QuestTitle", questPanel.transform, "Quest title", 23, TextPrimary, TextAnchor.UpperLeft);
             SetRect(questTitleText.rectTransform, new Vector2(24f, -60f), new Vector2(-48f, 44f), true);
@@ -597,11 +688,10 @@ namespace GameMind
         {
             dialoguePanel = CreatePanel("DialoguePanel", parent, Surface, false);
             RectTransform rect = dialoguePanel.GetComponent<RectTransform>();
-            rect.anchorMin = new Vector2(0.5f, 0f);
-            rect.anchorMax = new Vector2(0.5f, 0f);
-            rect.pivot = new Vector2(0.5f, 0f);
-            rect.anchoredPosition = new Vector2(0f, 126f);
-            rect.sizeDelta = new Vector2(840f, 220f);
+            rect.anchorMin = new Vector2(0f, 0f);
+            rect.anchorMax = new Vector2(1f, 0f);
+            rect.offsetMin = new Vector2(36f, 126f);
+            rect.offsetMax = new Vector2(-480f, 318f);
 
             dialogueSpeakerText = CreateText("Speaker", dialoguePanel.transform, "Eldrin", 13, Accent, TextAnchor.UpperLeft);
             SetRect(dialogueSpeakerText.rectTransform, new Vector2(32f, -28f), new Vector2(-150f, 26f), true);
@@ -747,6 +837,13 @@ namespace GameMind
 
         private void PrepareScenePresentation()
         {
+            if (stageShader == null)
+            {
+                Debug.LogWarning("Assign the GameMind Stage shader to render the Unity proof scene.");
+                return;
+            }
+            stageMaterial = new Material(stageShader);
+
             Camera mainCamera = Camera.main;
             if (mainCamera != null)
             {
@@ -763,7 +860,7 @@ namespace GameMind
                 floor.name = "GameMindDemoFloor";
                 floor.transform.position = Vector3.zero;
                 floor.transform.localScale = new Vector3(7.5f, 1f, 5.4f);
-                SetMaterial(floor, StageFloor, 0.18f);
+                SetMaterial(floor, StageFloor);
             }
 
             if (FindFirstObjectByType<NpcInteractionController>() == null)
@@ -772,7 +869,7 @@ namespace GameMind
                 npc.name = "Runtime Eldrin Proxy";
                 npc.transform.position = new Vector3(0f, 1.05f, 0.15f);
                 npc.transform.localScale = new Vector3(0.78f, 1.18f, 0.78f);
-                SetMaterial(npc, StageAccent, 0.22f);
+                SetMaterial(npc, StageAccent);
                 npc.AddComponent<Animator>();
                 npc.AddComponent<NpcInteractionController>();
             }
@@ -792,9 +889,9 @@ namespace GameMind
 
         private void CreateFrostpeakSetDressing()
         {
-            if (GameObject.Find("GameMindFrostpeakSet") != null) return;
-
-            GameObject root = new GameObject("GameMindFrostpeakSet");
+            frostpeakSet = GameObject.Find("GameMindFrostpeakSet") ?? new GameObject("GameMindFrostpeakSet");
+            GameObject root = frostpeakSet;
+            if (root.transform.childCount != 0) return;
             CreateProp(root.transform, "AshPassStoneLeft", PrimitiveType.Cube, new Vector3(-2.25f, 0.28f, 1.35f), new Vector3(0.45f, 0.56f, 1.15f), StageStone);
             CreateProp(root.transform, "AshPassStoneRight", PrimitiveType.Cube, new Vector3(2.25f, 0.28f, 1.35f), new Vector3(0.45f, 0.56f, 1.15f), StageStone);
             CreateProp(root.transform, "BrokenGateLintel", PrimitiveType.Cube, new Vector3(0f, 1.05f, 1.42f), new Vector3(4.8f, 0.22f, 0.18f), StageStone);
@@ -809,6 +906,69 @@ namespace GameMind
             CreateProp(root.transform, "NorthernFlag", PrimitiveType.Cube, new Vector3(-2.36f, 1.28f, -0.05f), new Vector3(0.56f, 0.28f, 0.035f), StageFlag);
         }
 
+        private void ConfigureSafeExitCourse()
+        {
+            bool showCourse = safeExitObjective != null && stageMaterial != null;
+            if (showCourse && safeExitCourse == null)
+            {
+                safeExitCourse = new GameObject("Safe Exit Course");
+                Transform course = safeExitCourse.transform;
+                CreateProp(course, "Walkway", PrimitiveType.Cube, new Vector3(ExitLaneX, 0.02f, 0f),
+                    new Vector3(2.1f, 0.04f, 4.5f), StageStone);
+                CreateProp(course, SafeExitTarget, PrimitiveType.Cube, new Vector3(ExitLaneX, 0.08f, ExitLaneEnd),
+                    new Vector3(0.85f, 0.1f, 0.85f), StageFlag);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    CreateProp(course, "Exit post", PrimitiveType.Cube,
+                        new Vector3(ExitLaneX + side * 0.43f, 0.5f, ExitLaneEnd),
+                        new Vector3(0.09f, 1f, 0.09f), StageFlag);
+                }
+                playerMarker = CreateProp(course, "Player", PrimitiveType.Capsule,
+                    new Vector3(ExitLaneX, 0.36f, -ExitLaneEnd),
+                    new Vector3(0.42f, 0.32f, 0.42f), StageOre).transform;
+            }
+            if (frostpeakSet != null) frostpeakSet.SetActive(!showCourse);
+            if (safeExitCourse != null) safeExitCourse.SetActive(showCourse);
+            routeInstructions.gameObject.SetActive(showCourse);
+        }
+
+        private void MovePlayer()
+        {
+            int x = (Input.GetKeyDown(KeyCode.RightArrow) ? 1 : 0) - (Input.GetKeyDown(KeyCode.LeftArrow) ? 1 : 0);
+            int z = (Input.GetKeyDown(KeyCode.UpArrow) ? 1 : 0) - (Input.GetKeyDown(KeyCode.DownArrow) ? 1 : 0);
+            if (x == 0 && z == 0) return;
+
+            Vector3 previous = playerMarker.position;
+            Vector3 next = previous + new Vector3(x * MoveStep, 0f, z * MoveStep);
+            next.x = Mathf.Clamp(next.x, ExitLaneX - MoveStep, ExitLaneX + MoveStep);
+            next.z = Mathf.Clamp(next.z, -ExitLaneEnd, ExitLaneEnd + MoveStep);
+            playerMarker.position = next;
+
+            if (IsInsideSafeExit(previous) || !IsInsideSafeExit(next)) return;
+            if (questStatus == null)
+            {
+                SetStatus("Accept the quest first", Warning);
+            }
+            else if (questStatus == "active")
+            {
+                StartCoroutine(RecordSafeExit());
+            }
+        }
+
+        private static bool IsInsideSafeExit(Vector3 point)
+        {
+            return Mathf.Abs(point.x - ExitLaneX) <= 0.425f && Mathf.Abs(point.z - ExitLaneEnd) <= 0.425f;
+        }
+
+        private IEnumerator RecordSafeExit()
+        {
+            writingProgress = true;
+            SetStatus("Saving quest progress", Warning);
+            yield return GameMindApiClient.Instance.ReachQuestObjective(activeQuestId, safeExitObjective.objective_index,
+                progress => ShowQuestProgress(progress), error => OnRuntimeActionError("Safe exit save", error));
+            writingProgress = false;
+        }
+
         private GameObject CreateProp(Transform parent, string name, PrimitiveType primitive, Vector3 position, Vector3 scale, Color color)
         {
             GameObject prop = GameObject.CreatePrimitive(primitive);
@@ -816,19 +976,19 @@ namespace GameMind
             prop.transform.SetParent(parent, false);
             prop.transform.position = position;
             prop.transform.localScale = scale;
-            SetMaterial(prop, color, 0.12f);
+            SetMaterial(prop, color);
             return prop;
         }
 
-        private void SetMaterial(GameObject obj, Color color, float smoothness)
+        private void SetMaterial(GameObject obj, Color color)
         {
             Renderer renderer = obj.GetComponent<Renderer>();
             if (renderer == null) return;
 
-            Material material = new Material(Shader.Find("Standard"));
-            material.color = color;
-            material.SetFloat("_Glossiness", smoothness);
-            renderer.material = material;
+            renderer.sharedMaterial = stageMaterial;
+            var properties = new MaterialPropertyBlock();
+            properties.SetColor("_Color", color);
+            renderer.SetPropertyBlock(properties);
         }
 
         private void EnsureEventSystem()
