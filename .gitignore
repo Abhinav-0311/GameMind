@@ -33,3 +33,6 @@ Unity/Logs/
 Unity/UserSettings/
 Unity/Assets/_Recovery/
 Unity/Assets/_Recovery.meta
+
+# Private release evidence and local configuration
+/.local/

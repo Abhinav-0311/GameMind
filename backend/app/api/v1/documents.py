@@ -21,6 +21,17 @@ SOURCE_KINDS = {"gdd", "lore", "npc_sheet", "quest_brief", "level_brief", "techn
 DEMO_FROSTPEAK_FILE_NAME = "sample_gdd_frostpeak.md"
 DEMO_FROSTPEAK_PATH = Path(__file__).resolve().parents[3] / "docs" / "demo" / DEMO_FROSTPEAK_FILE_NAME
 
+
+def _read_upload(file: UploadFile) -> bytes:
+    try:
+        content = file.file.read(MAX_FILE_SIZE + 1)
+    except OSError as error:
+        raise HTTPException(status_code=400, detail="Failed to read uploaded file.") from error
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=400, detail="File size exceeds the maximum limit of 5 MB.")
+    return content
+
+
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 def upload_document(
     file: UploadFile = File(...),
@@ -32,21 +43,7 @@ def upload_document(
     """Upload a document (.txt, .md, .pdf) to extract text, chunk, embed, and store in PG and ChromaDB."""
     if source_kind is not None and source_kind not in SOURCE_KINDS:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported source kind.")
-    try:
-        content_bytes = file.file.read()
-        if len(content_bytes) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="File size exceeds the maximum limit of 5 MB."
-            )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail=f"Failed to read uploaded file: {e}"
-        )
-
+    content_bytes = _read_upload(file)
     try:
         return rag_service.process_document(
             db=db,
@@ -87,10 +84,7 @@ def upload_document_revision(
     if not source_document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source document not found.")
 
-    content_bytes = file.file.read()
-    if len(content_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds the maximum limit of 5 MB.")
-
+    content_bytes = _read_upload(file)
     try:
         return rag_service.process_document(
             db=db,

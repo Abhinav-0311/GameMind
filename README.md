@@ -1,12 +1,34 @@
-# GameMind
+<p align="center">
+  <img src="frontend/public/brand/gamemind-logo.svg" width="260" alt="GameMind">
+</p>
 
-<img src="assets/brand/gamemind-logo.svg" alt="GameMind" width="260" />
+<h1 align="center">From game design document to playable quest</h1>
 
-GameMind helps indie developers turn a game design document (GDD) into a cited quest and NPC dialogue handoff. The dashboard shows the source evidence, lets you revise the draft and approve specific proposals, and exports the approved brief as Markdown.
+<p align="center">
+  <a href="https://gamemind-studio.vercel.app/"><strong>▶ Watch the demo</strong></a> ·
+  <a href="#run-locally">Run locally</a> ·
+  <a href="docs/demo/frostpeak-approved.md">Read an approved brief</a>
+</p>
 
-[Watch the public CyberRakshak demo](https://gamemind-studio.vercel.app/) · [CyberRakshak approved brief](frontend/public/demo/cyberrakshak-approved.md) · [Frostpeak approved brief](docs/demo/frostpeak-approved.md)
+GameMind helps indie developers turn a game design document (GDD) into quests and NPC dialogue they can implement. The dashboard shows which details come from the source, which ideas the AI proposed, and which decisions still need a designer.
 
-The dashboard MVP was accepted after operator walkthroughs on Frostpeak, CyberRakshak, and Last Seed Ferry. The Windows Unity slice used a separately approved runtime bundle to play PATCH dialogue, reveal quest hints, and complete the CyberRakshak quest at the safe exit. See the [acceptance record](MVP.md#6-dashboard-mvp-release-checklist) and [Unity evidence](MVP.md#8-evidence-ledger).
+[![CyberRakshak dashboard and Unity walkthrough](frontend/public/demo/cyberrakshak-preview.jpg)](https://gamemind-studio.vercel.app/)
+
+## What you can build
+
+| Example | Design constraint | Project files |
+| --- | --- | --- |
+| **Frostpeak** | Clear the guards and raise the Northern flag in either order. Eldrin’s dialogue must fit every unfinished state. | [Source GDD](docs/demo/sample_gdd_frostpeak.md) · [Approved brief](docs/demo/frostpeak-approved.md) |
+| **CyberRakshak** | Talk to PATCH, accept the quest, and ask for progressively clearer hints. Reaching the safe exit completes the quest. | [Source GDD](docs/demo/cyberrakshak_gdd.md) · [Approved brief](frontend/public/demo/cyberrakshak-approved.md) · [Unity scene](Unity/Assets/Scenes/GameMindVerticalSlice.unity) |
+
+## How it works
+
+- **📖 Ground the draft.** FastAPI indexes the uploaded document in Chroma. Each review uses a fixed set of source passages so a designer can check the citations.
+- **✦ Generate and critique.** LangGraph coordinates Gemini generation and a separate critique. GameMind also checks quest conditions, rewards, and dialogue triggers.
+- **✓ Review and export.** In the Next.js dashboard, request a targeted rewrite or confirm a proposal. PostgreSQL preserves the approved version for Markdown export.
+- **🎮 Play the Unity slice.** The CyberRakshak walkthrough follows a separately approved runtime bundle into a Windows player. Quest completion persists across restarts.
+
+The public demo is a recording with a downloadable brief. Run the full dashboard locally to upload a document and generate a new draft.
 
 ## Run locally
 
@@ -94,22 +116,13 @@ Use a synthetic sample or a GDD you are authorized to send to Google. Google app
 3. Open `Unity/` in Unity **6000.2.7f2** and load `Assets/Scenes/GameMindVerticalSlice.unity`. Set the `GameMindApiClient` project ID to the API workspace slug. The example uses `cyberrakshak` and the API at `http://localhost:8000`.
 4. For the CyberRakshak scene, bind a single `reach` objective to `phishing-office-safe-exit` with quantity 1. Press Play or build for **Windows Standalone**. Press **T** for dialogue, **A** to accept, **H** to reveal hints, and tap the arrow keys to move the blue marker onto the green gate. Reopening the same player restores the saved quest state.
 
-## Deploy a hosted dashboard
+## Project layout
 
-The Next.js app lives in `frontend/`. Set that as the Vercel project's root directory and use the **Next.js** preset. The full application also needs a hosted HTTPS FastAPI service, PostgreSQL, Chroma, and the continuously running Design Agent worker.
+| Folder | Contents |
+| --- | --- |
+| [backend](backend/) | FastAPI, retrieval, model providers, workflow, migrations, and tests |
+| [frontend](frontend/) | Next.js dashboard, public demo, and browser checks |
+| [Unity](Unity/) | C# runtime client and playable proof scene |
+| [docs/demo](docs/demo/) | Sample inputs and approved Frostpeak output |
 
-A Vercel deployment without `NEXT_PUBLIC_API_URL` displays the recorded public demo.
-
-1. Follow the [production deployment guide](docs/deployment.md) to configure the backend, queued jobs, authentication, and email.
-2. Set `NEXT_PUBLIC_API_URL` in Vercel to the public API origin, and include the dashboard origin in the backend's `CORS_ORIGINS`. Use same-site HTTPS origins or a same-origin proxy so the browser can send the session cookie.
-3. Verify API readiness and a disposable account's sign-in, workspace isolation, upload, and an approved export before sharing the full dashboard.
-
-The public demo can be viewed without an account. The Gemini key workflow above is for the local installation.
-
-## Project references
-
-- [Runtime API](docs/integrations/runtime_api.md)
-- [Architecture](ARCHITECTURE.md) and [domain model](DOMAIN_MODEL.md)
-- [Acceptance criteria and test evidence](MVP.md)
-- [Sample GDD provenance](docs/demo/PROVENANCE.md)
-- [MIT license](LICENSE)
+Frostpeak is a synthetic sample. CyberRakshak is the author's own game project. Both sample documents are included under the [MIT license](LICENSE).

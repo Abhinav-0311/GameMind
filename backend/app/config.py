@@ -4,10 +4,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Locate the project root (.env directory) relative to this file
-current_dir = Path(__file__).resolve().parent  # backend/app
-project_root = current_dir.parent.parent       # E:\College\Project\Bot
-env_path = project_root / ".env"
+env_path = Path(__file__).resolve().parents[2] / ".env"
 
 class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
